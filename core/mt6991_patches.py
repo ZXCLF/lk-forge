@@ -80,6 +80,10 @@ THREAD_RESUME_BIN = 0x158CC   # thread_resume(thread*)
 EVENT_INIT_BIN = 0x15384      # event_init(event*, 0, 1)
 USB_INIT_PHY_CALL_BIN = 0xE748  # bl 0x648A4 inside usb_init
 USB_INIT_PHY_ORIG_BIN = 0x648A4
+FASTBOOT_USB_STATE_FN_BIN = 0xA298
+FASTBOOT_CONTINUE_STATE_BIN = 0xA714   # bl after okay() in stock cmd_continue
+POST_OKAY_DELAY_BIN = 0x1B00
+POST_OKAY_DELAY_MS = 100
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
 LOGO_ORIG_BIN = 0x9F690
 DPUT_HOOK_BIN = 0x86354          # bl 0xD6E08 inside printf putc wrapper 0x86338
@@ -355,6 +359,37 @@ s_ticker: .asciz "lk_tick"
     enc, _cnt = _KS.asm(src, alias + TICKER_START_BIN)
     if enc is None:
         raise RuntimeError("failed to assemble mt6991 ticker start hook")
+    return bytes(enc)
+
+
+def build_mt6991_post_okay_delay(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    state_bin: int = FASTBOOT_CONTINUE_STATE_BIN,
+    delay_ms: int = POST_OKAY_DELAY_MS,
+) -> bytes:
+    """Delay after stock cmd_continue sends OKAY so the host can read it before USB teardown."""
+    s = _sym_va_map(prof, alias)
+    current_time = s["current_time"]
+    src = f"""
+mt6991_post_okay_delay:
+    stp x29, x30, [sp, #-0x20]!
+    str x19, [sp, #0x10]
+    bl #{current_time}
+    mov x19, x0
+pod_loop:
+    bl #{current_time}
+    sub x0, x0, x19
+    cmp x0, #{delay_ms}
+    b.lo pod_loop
+    ldr x19, [sp, #0x10]
+    ldp x29, x30, [sp], #0x20
+    b #{alias + state_bin}
+"""
+    enc, _cnt = _KS.asm(src, alias + POST_OKAY_DELAY_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 post-okay delay")
     return bytes(enc)
 
 
@@ -643,6 +678,7 @@ def build_mt6991_fbboot_dispatch(
     continue_bin: int = CONTINUE_BIN,
     fail_bin: int = FASTBOOT_FAIL_BIN,
     pause_bin: int = TICKER_PAUSE_BIN,
+    state_fn_bin: int = FASTBOOT_USB_STATE_FN_BIN,
 ) -> bytes:
     """Assemble the fastboot 'boot' handler at 0xD9A80 (EVT_FASTBOOT_BOOT forwarder)."""
     s = _sym_va_map(prof, alias)
@@ -676,6 +712,8 @@ mt6991_fbboot_dispatch:
     add  x4, sp, #0x20
     blr  x9
     cbz  w0, fbboot_fail
+    mov  w0, #1
+    bl   #{alias + state_fn_bin}       // ensure stock continue's OKAY is actually sent
     ldp  x19, x20, [sp, #0x10]
     ldp  x29, x30, [sp], #0x40
     b #{alias + continue_bin}
@@ -974,6 +1012,7 @@ def emit_mt6991_minimal_patches(
     tick_dispatch = build_mt6991_tick_dispatch(prof)
     ticker_start = build_mt6991_ticker_start(prof)
     ticker_thread = build_mt6991_ticker_thread(prof)
+    post_okay = build_mt6991_post_okay_delay(prof)
     logo = build_mt6991_logo_entry(prof)
     dput = build_mt6991_dputc_entry(prof)
     gate = build_mt6991_gate_entry(prof, layout, work_slot=work_slot)
@@ -999,8 +1038,11 @@ def emit_mt6991_minimal_patches(
     assert TICKER_ENTRY_BIN + len(ticker_thread) <= FBBOOT_DISP_BIN, (
         hex(TICKER_ENTRY_BIN + len(ticker_thread)), hex(FBBOOT_DISP_BIN)
     )
-    assert FBBOOT_DISP_BIN + len(fbboot_disp) <= 0x2000, (
-        hex(FBBOOT_DISP_BIN + len(fbboot_disp)), hex(0x2000)
+    assert FBBOOT_DISP_BIN + len(fbboot_disp) <= POST_OKAY_DELAY_BIN, (
+        hex(FBBOOT_DISP_BIN + len(fbboot_disp)), hex(POST_OKAY_DELAY_BIN)
+    )
+    assert POST_OKAY_DELAY_BIN + len(post_okay) <= 0x2000, (
+        hex(POST_OKAY_DELAY_BIN + len(post_okay)), hex(0x2000)
     )
     assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_REG_BIN, (
         hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_REG_BIN)
@@ -1017,6 +1059,8 @@ def emit_mt6991_minimal_patches(
     hook_write = _enc_bl(VINIT_CALL_BIN, CAVE_BIN)
     ticker_expect = _enc_bl(USB_INIT_PHY_CALL_BIN, USB_INIT_PHY_ORIG_BIN)
     ticker_write = _enc_bl(USB_INIT_PHY_CALL_BIN, TICKER_START_BIN)
+    post_okay_expect = _enc_bl(0xBAD4, FASTBOOT_CONTINUE_STATE_BIN)
+    post_okay_write = _enc_bl(0xBAD4, POST_OKAY_DELAY_BIN)
     logo_expect = _enc_bl(LOGO_CALL_BIN, LOGO_ORIG_BIN)
     logo_write = _enc_bl(LOGO_CALL_BIN, LOGO_ENTRY_BIN)
     dput_expect = _enc_bl(DPUT_HOOK_BIN, DPUT_ORIG_BIN)
@@ -1043,6 +1087,7 @@ def emit_mt6991_minimal_patches(
             ("ticker_event", TICKER_EVENT_BIN, bytes(0x40)),
             ("ticker_started", TICKER_STARTED_BIN, bytes(4)),
             ("ticker_pause", TICKER_PAUSE_BIN, bytes(4)),
+            ("post_okay_delay", POST_OKAY_DELAY_BIN, post_okay),
             ("logo_entry", LOGO_ENTRY_BIN, logo),
             ("dputc_entry", DPUT_ENTRY_BIN, dput),
             ("gate_entry", GATE_ENTRY_BIN, gate),
@@ -1073,6 +1118,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock bl fastboot_publish at 0xB050 does not match expect_bytes")
         if stock[0x200 + USB_INIT_PHY_CALL_BIN : 0x200 + USB_INIT_PHY_CALL_BIN + 4] != ticker_expect:
             raise ValueError("stock bl usb_init phy at 0xE748 does not match expect_bytes")
+        if stock[0x200 + 0xBAD4 : 0x200 + 0xBAD8] != post_okay_expect:
+            raise ValueError("stock bl continue_state at 0xBAD4 does not match expect_bytes")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1124,6 +1171,21 @@ def emit_mt6991_minimal_patches(
             TICKER_ENTRY_BIN,
             ticker_thread,
             f"{len(ticker_thread)} B independent 50 ms ticker thread loop",
+        ),
+        {
+            "name": "mt6991_post_okay_delay_hook",
+            "container": "lk",
+            "body_off": "0xBAD4",
+            "file": "0xBCD4",
+            "expect_bytes": post_okay_expect.hex(),
+            "write_bytes": post_okay_write.hex(),
+            "note": "bl continue_state -> 100 ms delay after OKAY so host reads response before USB teardown",
+        },
+        cave_patch(
+            "mt6991_post_okay_delay_entry",
+            POST_OKAY_DELAY_BIN,
+            post_okay,
+            f"{len(post_okay)} B post-OKAY delay before continue_state",
         ),
         {
             "name": "mt6991_fastboot_logo_hook",
@@ -1251,6 +1313,7 @@ __all__ = [
     "TICKER_EVENT_BIN",
     "TICKER_STARTED_BIN",
     "TICKER_PAUSE_BIN",
+    "POST_OKAY_DELAY_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -1260,6 +1323,7 @@ __all__ = [
     "build_mt6991_tick_dispatch",
     "build_mt6991_ticker_start",
     "build_mt6991_ticker_thread",
+    "build_mt6991_post_okay_delay",
     "build_mt6991_logo_entry",
     "build_mt6991_dputc_entry",
     "DPUT_HOOK_BIN",

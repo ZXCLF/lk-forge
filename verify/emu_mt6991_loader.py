@@ -78,6 +78,7 @@ from core.mt6991_patches import (
     TICKER_EVENT_BIN,
     TICKER_STARTED_BIN,
     TICKER_PAUSE_BIN,
+    POST_OKAY_DELAY_BIN,
     USB_INIT_PHY_CALL_BIN,
     USB_INIT_PHY_ORIG_BIN,
     THREAD_CREATE_BIN,
@@ -1053,13 +1054,15 @@ def main() -> int:
     wait_ins = next(iter(md.disasm(forged[0x200 + 0xE534:0x200 + 0xE538], 0xE534)))
     state_ins = next(iter(md.disasm(forged[0x200 + 0xE4D4:0x200 + 0xE4D8], 0xE4D4)))
     bti = forged[0x200 + TICKER_ENTRY_BIN:0x200 + TICKER_ENTRY_BIN + 4] == bytes.fromhex("5f2403d5")
+    delay_ins = next(iter(md.disasm(forged[0x200 + 0xBAD4:0x200 + 0xBAD8], 0xBAD4)))
     passed = (
         hook_ins.mnemonic == "bl" and int(hook_ins.op_str.lstrip("#"), 16) == TICKER_START_BIN
         and wait_ins.mnemonic == "bl" and int(wait_ins.op_str.lstrip("#"), 16) == 0x15450
         and state_ins.mnemonic == "bl" and int(state_ins.op_str.lstrip("#"), 16) == 0xA298
         and bti
+        and delay_ins.mnemonic == "bl" and int(delay_ins.op_str.lstrip("#"), 16) == POST_OKAY_DELAY_BIN
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] ticker hook site: E748->{hook_ins.op_str}; E534->{wait_ins.op_str}; E4D4->{state_ins.op_str}; bti={bti}")
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker hook site: E748->{hook_ins.op_str}; E534->{wait_ins.op_str}; E4D4->{state_ins.op_str}; bti={bti}; BAD4->{delay_ins.op_str}")
     ok = ok and passed
 
     # ---- Fastboot logo trampoline ------------------------------------------------ ------------------------------------------------
