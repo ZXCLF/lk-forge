@@ -1153,11 +1153,12 @@ def main() -> int:
     idle_ins = next(iter(md.disasm(forged[0x200 + FASTBOOT_USB_RECV_DOOR_BIN:0x200 + FASTBOOT_USB_RECV_DOOR_BIN + 4], FASTBOOT_USB_RECV_DOOR_BIN)))
     tail_code = forged[0x200 + IDLE_TICK_BIN:0x200 + IDLE_HOOK_BIN]
     last_zero = forged[0x200 + IDLE_LAST_BIN:0x200 + IDLE_LAST_BIN + 8] == bytes(8)
+    page_split = IDLE_HOOK_BIN < 0x100000 and IDLE_LAST_BIN >= 0x100000
     passed = (
         idle_ins.mnemonic == "bl" and int(idle_ins.op_str.lstrip("#"), 16) == IDLE_HOOK_BIN
-        and any(tail_code) and last_zero
+        and any(tail_code) and last_zero and page_split
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick hook site: {idle_ins.mnemonic} {idle_ins.op_str}; last_zero={last_zero}")
+    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick hook site: {idle_ins.mnemonic} {idle_ins.op_str}; last_zero={last_zero}; page_split={page_split}")
     ok = ok and passed
 
 

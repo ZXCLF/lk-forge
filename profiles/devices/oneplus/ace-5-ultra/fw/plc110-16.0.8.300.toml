@@ -368,7 +368,7 @@ end           = 0x2000
 status        = "VERIFIED"
 src           = "text-section padding hole"
 exec_verified = true
-provenance    = ".text zero padding between function stubs (BTI C / branch), static all-zero 2168 B, pc_refs=0; tick dispatcher/idle hook target; validate on next cold boot"
+provenance    = ".text zero padding between function stubs (BTI C / branch), static all-zero 2168 B, pc_refs=0; RX page verified by runtime execution of tick dispatcher/idle hook"
 
 [[cave]]
 name          = "zero_cand_2_0x370"
@@ -413,7 +413,7 @@ end           = 0x1B5E98
 status        = "INFERRED"
 src           = "scan_holes:static"
 exec_verified = false
-provenance    = "inferred: static all-zero run (292 B aligned, pc_refs=0); PROVEN NX at runtime (instruction abort PC 0xFFFF0000908B5D74, Permission fault level 3); never use for code"
+provenance    = "data zero run (292 B, pc_refs=0); NX at runtime (instruction abort PC 0xFFFF0000908B5D74); only 8 B at 0x1B5E90 used as writable 50 ms tick timestamp; never use for code"
 
 [[cave]]
 name          = "zero_cand_7_0x12F560"
@@ -520,7 +520,7 @@ container = "lk"
 body_off = 0x1820
 file = 0x1a20
 expect_bytes = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-write_bytes = "fd7bbfa9eb4b009409000090296121912a0140f90b000acb7fc900f163000054200100f9d1ffff97fd7bc1a86000805292220014"
+write_bytes = "fd7bbfa9eb4b0094a90d009029413a912a0140f90b000acb7fc900f163000054200100f9d1ffff97fd7bc1a86000805292220014"
 note = "52 B 50 ms-throttled tick from USB-recv no-host path"
 
 [[patch]]

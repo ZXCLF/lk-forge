@@ -56,9 +56,10 @@ API_TBL_BIN = 0xD9C64
 TICK_ENTRY_BIN = 0xD9D44
 # Payload-tail zero area 0x1B5D74 is mapped NX (instruction abort at runtime),
 # so the USB-independent tick code lives in the .text padding hole at 0x1788.
+# The 50 ms throttle timestamp must live in writable data (the .text page is RX).
 IDLE_TICK_BIN = 0x1788
 IDLE_HOOK_BIN = 0x1820
-IDLE_LAST_BIN = 0x1858
+IDLE_LAST_BIN = 0x1B5E90
 LOGO_ENTRY_BIN = 0xD9E08
 DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
@@ -963,9 +964,10 @@ def emit_mt6991_minimal_patches(
     assert IDLE_TICK_BIN + len(tick_dispatch) <= IDLE_HOOK_BIN, (
         hex(IDLE_TICK_BIN + len(tick_dispatch)), hex(IDLE_HOOK_BIN)
     )
-    assert IDLE_HOOK_BIN + len(idle_tick) <= IDLE_LAST_BIN, (
-        hex(IDLE_HOOK_BIN + len(idle_tick)), hex(IDLE_LAST_BIN)
+    assert IDLE_HOOK_BIN + len(idle_tick) <= 0x2000, (
+        hex(IDLE_HOOK_BIN + len(idle_tick)), hex(0x2000)
     )
+    assert 0x1B0000 <= IDLE_LAST_BIN and IDLE_LAST_BIN + 8 <= 0x1B6E88, hex(IDLE_LAST_BIN)
     assert LOGO_ENTRY_BIN + len(logo) <= DPUT_ENTRY_BIN, hex(LOGO_ENTRY_BIN + len(logo))
     assert DPUT_ENTRY_BIN + len(dput) <= TICKET_ENTRY_BIN, hex(DPUT_ENTRY_BIN + len(dput))
     assert TICKET_ENTRY_BIN + len(ticket) <= CRC32_BIN, hex(TICKET_ENTRY_BIN + len(ticket))
