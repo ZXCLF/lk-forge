@@ -54,6 +54,11 @@ FBBOOT_REG_BIN = 0xD99A0
 FETCH_ENTRY_BIN = 0xD99F4
 API_TBL_BIN = 0xD9C64
 TICK_ENTRY_BIN = 0xD9D44
+# Payload-tail zero area (0x1B5D71..0x1B5E98, 295 B): USB-independent tick
+# dispatcher + idle hook. Last 8 bytes hold the 50 ms throttle timestamp.
+IDLE_TICK_BIN = 0x1B5D74
+IDLE_HOOK_BIN = 0x1B5E30
+IDLE_LAST_BIN = 0x1B5E90
 LOGO_ENTRY_BIN = 0xD9E08
 DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
@@ -67,6 +72,8 @@ LOGO_ORIG_BIN = 0x9F690          # only used by unused loader entry 1
 TICK_ORIG_BIN = 0x0              # no stock tick site on this LK (entry 2 not installed)
 TICK_WAIT_CALL_BIN = 0xE534      # bl event_wait(event, -1) in USB recv callback 0xE49C
 TICK_WAIT_ORIG_BIN = 0x15450
+FASTBOOT_USB_RECV_DOOR_BIN = 0xE4D4  # bl usb_state_set(3) on no-host / failed-queue path
+FASTBOOT_USB_STATE_FN_BIN = 0xA298
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
 LOGO_ORIG_BIN = 0x9F690
 DPUT_HOOK_BIN = 0x86354          # bl 0xD6E08 inside printf putc wrapper 0x86338
@@ -194,46 +201,28 @@ def build_mt6991_api_table(
     return blob
 
 
-def build_mt6991_tick_wait(
+def build_mt6991_tick_dispatch(
     prof: Mapping[str, Any],
     *,
     alias: int = ALIAS,
     api_tbl_bin: int = API_TBL_BIN,
-    interval_ms: int = TICK_INTERVAL_MS,
 ) -> bytes:
-    """USB-recv wait wrapper: poll event_wait every interval_ms and dispatch slot ticks."""
+    """USB-independent fastboot tick body: WDT pet + PMIC key edge + EVT_FASTBOOT_TICK."""
     s = _sym_va_map(prof, alias)
     ui_state = s["ui_state"]
-    event_wait = s["event_wait"]
     key_pressed = s["key_pressed"]
     pwr_seq = s["pwr_seq_ptr"]
     src = f"""
-mt6991_tick_wait:
-    stp x29, x30, [sp, #-0x50]!
-    stp x19, x20, [sp, #0x10]
-    stp x21, x22, [sp, #0x20]
-    str x23, [sp, #0x30]
-    str x24, [sp, #0x38]
-    mov x19, x0                          // event*
-
-tick_wait_loop:
-    mov x0, x19
-    mov w1, #{interval_ms}
-    bl #{event_wait}
-    cbz w0, tick_wait_ok
-    cmn w0, #13                          // -ERR_TIMED_OUT?
-    b.ne tick_wait_ret
-    bl #{alias + WDT_PET_BIN}            // keep the 30 s LK WDT alive while idle
-
-    // Timeout: dispatch EVT_FASTBOOT_TICK when the slot module is resident.
+mt6991_tick_dispatch:
+    stp x29, x30, [sp, #-0x40]!
+    stp x20, x21, [sp, #0x10]
+    str x22, [sp, #0x20]
+    bl #{alias + WDT_PET_BIN}
     adrp x20, #{ui_state & ~0xFFF}
     add  x20, x20, #{ui_state & 0xFFF}
     ldr  w8, [x20, #0x00]
     cmp  w8, #1
-    b.ne tick_wait_loop
-
-    // Poll the PMIC power key (key_pressed(2) on MT6991); a 0->1 edge bumps
-    // the pwr_seq counter consumed by the slot menu (prev state at +0x04).
+    b.ne td_done
     adrp x22, #{pwr_seq & ~0xFFF}
     add  x22, x22, #{pwr_seq & 0xFFF}
     mov  w0, #2
@@ -241,34 +230,99 @@ tick_wait_loop:
     and  w8, w0, #1
     ldr  w9, [x22, #0x04]
     cmp  w8, w9
-    b.eq tick_pwr_done
+    b.eq td_pwr_done
     str  w8, [x22, #0x04]
-    cbz  w8, tick_pwr_done
+    cbz  w8, td_pwr_done
     ldr  w10, [x22]
     add  w10, w10, #1
     str  w10, [x22]
-tick_pwr_done:
-    ldr  x21, [x20, #0x20]               // slot_base
-    cbz  x21, tick_wait_loop
-    ldr  x9, [x20, #0x28]                // slot_entry
-    cbz  x9, tick_wait_loop
+td_pwr_done:
+    ldr  x21, [x20, #0x20]
+    cbz  x21, td_done
+    ldr  x9, [x20, #0x28]
+    cbz  x9, td_done
     mov  x0, x21
-    ldr  w1, [x20, #0x30]                // slot_len
+    ldr  w1, [x20, #0x30]
     adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
     add  x2, x2, #{api_tbl_bin & 0xFFF}
-    mov  w3, #3                          // EVT_FASTBOOT_TICK
+    mov  w3, #3
     blr  x9
-    b tick_wait_loop
+td_done:
+    ldr  x22, [sp, #0x20]
+    ldp  x20, x21, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x40
+    ret
+"""
+    enc, _cnt = _KS.asm(src, alias + IDLE_TICK_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 tick dispatcher")
+    return bytes(enc)
 
+
+def build_mt6991_idle_tick_hook(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    dispatch_bin: int = IDLE_TICK_BIN,
+    last_bin: int = IDLE_LAST_BIN,
+    interval_ms: int = TICK_INTERVAL_MS,
+) -> bytes:
+    """USB-recv no-host path hook: throttle 50 ms, dispatch tick, replay state set."""
+    s = _sym_va_map(prof, alias)
+    current_time = s["current_time"]
+    last_va = alias + last_bin
+    src = f"""
+mt6991_idle_tick_hook:
+    stp x29, x30, [sp, #-0x10]!
+    bl #{current_time}
+    adrp x9, #{last_va & ~0xFFF}
+    add  x9, x9, #{last_va & 0xFFF}
+    ldr  x10, [x9]
+    sub  x11, x0, x10
+    cmp  x11, #{interval_ms}
+    b.lo it_skip
+    str  x0, [x9]
+    bl #{alias + dispatch_bin}
+it_skip:
+    ldp x29, x30, [sp], #0x10
+    mov w0, #3
+    b #{alias + FASTBOOT_USB_STATE_FN_BIN}
+"""
+    enc, _cnt = _KS.asm(src, alias + IDLE_HOOK_BIN)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 idle tick hook")
+    return bytes(enc)
+
+
+def build_mt6991_tick_wait(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    dispatch_bin: int = IDLE_TICK_BIN,
+    interval_ms: int = TICK_INTERVAL_MS,
+) -> bytes:
+    """USB-recv event_wait wrapper: every timeout tick through shared dispatcher."""
+    s = _sym_va_map(prof, alias)
+    event_wait = s["event_wait"]
+    src = f"""
+mt6991_tick_wait:
+    stp x29, x30, [sp, #-0x20]!
+    str x19, [sp, #0x10]
+    mov x19, x0
+tick_wait_loop:
+    mov x0, x19
+    mov w1, #{interval_ms}
+    bl #{event_wait}
+    cbz w0, tick_wait_ok
+    cmn w0, #13
+    b.ne tick_wait_ret
+    bl #{alias + dispatch_bin}
+    b tick_wait_loop
 tick_wait_ok:
     mov w0, #0
-
 tick_wait_ret:
-    ldr x24, [sp, #0x38]
-    ldr x23, [sp, #0x30]
-    ldp x21, x22, [sp, #0x20]
-    ldp x19, x20, [sp, #0x10]
-    ldp x29, x30, [sp], #0x50
+    ldr x19, [sp, #0x10]
+    ldp x29, x30, [sp], #0x20
     ret
 """
     enc, _cnt = _KS.asm(src, alias + TICK_ENTRY_BIN)
@@ -883,6 +937,8 @@ def emit_mt6991_minimal_patches(
     crc = build_crc32_blob(ALIAS + CRC32_BIN)
     api = build_mt6991_api_table(prof, layout)
     tick = build_mt6991_tick_wait(prof)
+    tick_dispatch = build_mt6991_tick_dispatch(prof)
+    idle_tick = build_mt6991_idle_tick_hook(prof)
     logo = build_mt6991_logo_entry(prof)
     dput = build_mt6991_dputc_entry(prof)
     gate = build_mt6991_gate_entry(prof, layout, work_slot=work_slot)
@@ -904,6 +960,12 @@ def emit_mt6991_minimal_patches(
     assert FETCH_ENTRY_BIN + len(fetch) <= API_TBL_BIN, (hex(FETCH_ENTRY_BIN + len(fetch)), hex(API_TBL_BIN))
     assert API_TBL_BIN + len(api) <= TICK_ENTRY_BIN, hex(API_TBL_BIN + len(api))
     assert TICK_ENTRY_BIN + len(tick) <= LOGO_ENTRY_BIN, hex(TICK_ENTRY_BIN + len(tick))
+    assert IDLE_TICK_BIN + len(tick_dispatch) <= IDLE_HOOK_BIN, (
+        hex(IDLE_TICK_BIN + len(tick_dispatch)), hex(IDLE_HOOK_BIN)
+    )
+    assert IDLE_HOOK_BIN + len(idle_tick) <= IDLE_LAST_BIN, (
+        hex(IDLE_HOOK_BIN + len(idle_tick)), hex(IDLE_LAST_BIN)
+    )
     assert LOGO_ENTRY_BIN + len(logo) <= DPUT_ENTRY_BIN, hex(LOGO_ENTRY_BIN + len(logo))
     assert DPUT_ENTRY_BIN + len(dput) <= TICKET_ENTRY_BIN, hex(DPUT_ENTRY_BIN + len(dput))
     assert TICKET_ENTRY_BIN + len(ticket) <= CRC32_BIN, hex(TICKET_ENTRY_BIN + len(ticket))
@@ -928,6 +990,8 @@ def emit_mt6991_minimal_patches(
     ccci_skip_expect = _enc_bl(CCCI_EARLY_INIT_CALL_BIN, CCCI_INIT_FUNC_BIN)
     fetch_publish_expect = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FASTBOOT_PUBLISH_BIN)
     fetch_publish_write = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FETCH_PUBLISH_ENTRY_BIN)
+    idle_expect = _enc_bl(FASTBOOT_USB_RECV_DOOR_BIN, FASTBOOT_USB_STATE_FN_BIN)
+    idle_write = _enc_bl(FASTBOOT_USB_RECV_DOOR_BIN, IDLE_HOOK_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -935,6 +999,9 @@ def emit_mt6991_minimal_patches(
             ("crc32_ieee", CRC32_BIN, crc),
             ("l1_api_table", API_TBL_BIN, api),
             ("tick_entry", TICK_ENTRY_BIN, tick),
+            ("tick_dispatch", IDLE_TICK_BIN, tick_dispatch),
+            ("idle_tick_hook", IDLE_HOOK_BIN, idle_tick),
+            ("idle_tick_last", IDLE_LAST_BIN, bytes(8)),
             ("logo_entry", LOGO_ENTRY_BIN, logo),
             ("dputc_entry", DPUT_ENTRY_BIN, dput),
             ("gate_entry", GATE_ENTRY_BIN, gate),
@@ -965,6 +1032,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock bl ccci_init at 0xAF68 does not match expect_bytes")
         if stock[0x200 + FETCH_PUBLISH_HOOK_BIN : 0x200 + FETCH_PUBLISH_HOOK_BIN + 4] != fetch_publish_expect:
             raise ValueError("stock bl fastboot_publish at 0xB050 does not match expect_bytes")
+        if stock[0x200 + FASTBOOT_USB_RECV_DOOR_BIN : 0x200 + FASTBOOT_USB_RECV_DOOR_BIN + 4] != idle_expect:
+            raise ValueError("stock bl usb_state_set at 0xE4D4 does not match expect_bytes")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1005,6 +1074,27 @@ def emit_mt6991_minimal_patches(
             tick,
             f"{len(tick)} B event_wait timeout tick wrapper (50 ms)",
         ),
+        cave_patch(
+            "mt6991_tick_dispatch",
+            IDLE_TICK_BIN,
+            tick_dispatch,
+            f"{len(tick_dispatch)} B USB-independent tick body (WDT pet + power-key edge + EVT_FASTBOOT_TICK)",
+        ),
+        cave_patch(
+            "mt6991_idle_tick_entry",
+            IDLE_HOOK_BIN,
+            idle_tick,
+            f"{len(idle_tick)} B 50 ms-throttled tick from USB-recv no-host path",
+        ),
+        {
+            "name": "mt6991_fastboot_idle_tick_hook",
+            "container": "lk",
+            "body_off": hex(FASTBOOT_USB_RECV_DOOR_BIN),
+            "file": hex(FASTBOOT_USB_RECV_DOOR_BIN + 0x200),
+            "expect_bytes": idle_expect.hex(),
+            "write_bytes": idle_write.hex(),
+            "note": "bl usb_state_set(3) at 0xE4D4 -> tick when no USB host / recv queue fails, then replay",
+        },
         {
             "name": "mt6991_fastboot_logo_hook",
             "container": "lk",
@@ -1125,6 +1215,10 @@ __all__ = [
     "CRC32_BIN",
     "API_TBL_BIN",
     "TICK_ENTRY_BIN",
+    "IDLE_TICK_BIN",
+    "IDLE_HOOK_BIN",
+    "IDLE_LAST_BIN",
+    "FASTBOOT_USB_RECV_DOOR_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -1132,6 +1226,8 @@ __all__ = [
     "build_crc32_blob",
     "build_mt6991_api_table",
     "build_mt6991_tick_wait",
+    "build_mt6991_tick_dispatch",
+    "build_mt6991_idle_tick_hook",
     "build_mt6991_logo_entry",
     "build_mt6991_dputc_entry",
     "DPUT_HOOK_BIN",

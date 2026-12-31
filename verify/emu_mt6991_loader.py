@@ -72,6 +72,11 @@ from core.mt6991_patches import (
     CAVE_BIN,
     API_TBL_BIN,
     TICK_ENTRY_BIN,
+    IDLE_TICK_BIN,
+    IDLE_HOOK_BIN,
+    IDLE_LAST_BIN,
+    FASTBOOT_USB_RECV_DOOR_BIN,
+    FASTBOOT_USB_STATE_FN_BIN,
     LOGO_ENTRY_BIN,
     DPUT_ENTRY_BIN,
     DPUT_ORIG_BIN,
@@ -119,6 +124,8 @@ STUB_BIO_READ = 0x843AC
 STUB_BIO_CLOSE = 0x8429C
 STUB_MEMALIGN = 0x8584C
 STUB_EVENT_WAIT = 0x15450
+STUB_CURRENT_TIME = 0x147D0
+STUB_USB_STATE_FN = 0xA298
 STUB_LOGO_ORIG = 0x9F690
 STUB_SET_NONRST2 = 0x46B10
 STUB_KEY_PRESSED = 0x2997C
@@ -442,6 +449,76 @@ def run_tick_wait_sequence(forged: bytes, *, loaded: int, results: list[int], sl
         "pwr_seq": struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN, 4)))[0],
         "pwr_prev": struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN + 4, 4)))[0],
     }
+
+
+def run_idle_tick_calls(forged: bytes, *, loaded: int, times: list[int],
+                       key_results: list[int] | None = None, slot_base: int = ARENA_VA):
+    """Run the 0xE4D4 idle-tick hook N times with scripted current_time values."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(ARENA_VA, ARENA_SIZE)
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
+    for stub in (STUB_CURRENT_TIME, STUB_USB_STATE_FN, STUB_KEY_PRESSED, WDT_PET_BIN):
+        uc.mem_write(ALIAS + stub, bytes.fromhex("c0035fd6"))
+    uc.mem_write(ALIAS + PWR_SEQ_BIN, bytes(8))
+    body = _small_body(0)
+    uc.mem_write(ARENA_VA, body)
+    ui = bytearray(0x40)
+    struct.pack_into("<I", ui, 0x00, loaded)
+    struct.pack_into("<Q", ui, 0x20, slot_base)
+    struct.pack_into("<Q", ui, 0x28, ARENA_VA)
+    struct.pack_into("<I", ui, 0x30, len(body))
+    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
+    st = {"slot": 0, "slot_args": [], "key_calls": [], "wdt_pet": 0,
+          "state": [], "time_idx": 0, "key_idx": 0, "hit_state": False}
+    def hook(uc, address, size, _ud):
+        if address == ALIAS + STUB_CURRENT_TIME:
+            idx = st["time_idx"]
+            assert idx < len(times), "current_time called more than supplied times"
+            uc.reg_write(UC_ARM64_REG_X0, times[idx])
+            st["time_idx"] += 1
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + STUB_USB_STATE_FN:
+            st["state"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
+            st["hit_state"] = True
+            uc.emu_stop()
+            return
+        if address == ARENA_VA:
+            st["slot"] += 1
+            st["slot_args"].append((
+                uc.reg_read(UC_ARM64_REG_X0),
+                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
+                uc.reg_read(UC_ARM64_REG_X2),
+                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
+            ))
+            return
+        if address == ALIAS + WDT_PET_BIN:
+            st["wdt_pet"] += 1
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + STUB_KEY_PRESSED:
+            st["key_calls"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
+            idx = st["key_idx"]
+            val = key_results[idx] if key_results is not None and idx < len(key_results) else 0
+            st["key_idx"] += 1
+            uc.reg_write(UC_ARM64_REG_X0, val)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+    uc.hook_add(UC_HOOK_CODE, hook)
+    for _ in times:
+        st["hit_state"] = False
+        uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+        uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+        uc.emu_start(ALIAS + IDLE_HOOK_BIN, 0, timeout=0, count=100000)
+        assert st["hit_state"], "idle hook did not tail-call usb_state_set"
+    st["pwr_seq"] = struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN, 4)))[0]
+    st["pwr_prev"] = struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN + 4, 4)))[0]
+    st["last_time"] = struct.unpack("<Q", bytes(uc.mem_read(ALIAS + IDLE_LAST_BIN, 8)))[0]
+    return st
 
 
 def run_logo_case(forged: bytes, *, loaded: int, slot_ret: int, slot_base: int = ARENA_VA):
@@ -1045,6 +1122,44 @@ def main() -> int:
     detail = f"keys={r['key_calls']} pwr_seq={r['pwr_seq']} regs_ok={r['regs_ok']}"
     print(f"  [{'PASS' if passed else 'FAIL'}] tick loaded=2 no power poll: {detail}")
     ok = ok and passed
+
+    # 13d) no-host idle path: 50 ms throttle dispatches tick, replays state=3.
+    r = run_idle_tick_calls(forged, loaded=1, times=[1000, 1020, 1050, 1070], key_results=[1, 0])
+    want_idle_args = (ARENA_VA, len(_small_body(0)), ALIAS + API_TBL_BIN, 3)
+    passed = (
+        r["slot"] == 2 and all(a == want_idle_args for a in r["slot_args"])
+        and r["wdt_pet"] == 2 and r["key_calls"] == [2, 2]
+        and r["pwr_seq"] == 1 and r["last_time"] == 1050
+        and r["state"] == [3, 3, 3, 3]
+    )
+    detail = (
+        f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']} "
+        f"pwr_seq={r['pwr_seq']} last={r['last_time']} state={r['state']}"
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick throttle/no-host: {detail}")
+    ok = ok and passed
+
+    # 13e) idle path loaded!=1: WDT still petted, no key poll, no slot tick.
+    r = run_idle_tick_calls(forged, loaded=2, times=[100, 150])
+    passed = (
+        r["slot"] == 0 and r["key_calls"] == [] and r["wdt_pet"] == 2
+        and r["last_time"] == 150 and r["state"] == [3, 3]
+    )
+    detail = f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']} last={r['last_time']} state={r['state']}"
+    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick loaded=2: {detail}")
+    ok = ok and passed
+
+    # 13f) idle hook site: 0xE4D4 -> idle entry; tail cave populated; timestamp zero.
+    idle_ins = next(iter(md.disasm(forged[0x200 + FASTBOOT_USB_RECV_DOOR_BIN:0x200 + FASTBOOT_USB_RECV_DOOR_BIN + 4], FASTBOOT_USB_RECV_DOOR_BIN)))
+    tail_code = forged[0x200 + IDLE_TICK_BIN:0x200 + IDLE_HOOK_BIN]
+    last_zero = forged[0x200 + IDLE_LAST_BIN:0x200 + IDLE_LAST_BIN + 8] == bytes(8)
+    passed = (
+        idle_ins.mnemonic == "bl" and int(idle_ins.op_str.lstrip("#"), 16) == IDLE_HOOK_BIN
+        and any(tail_code) and last_zero
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick hook site: {idle_ins.mnemonic} {idle_ins.op_str}; last_zero={last_zero}")
+    ok = ok and passed
+
 
     # ---- Fastboot logo trampoline ------------------------------------------------
     want_logo_args = (ARENA_VA, len(_small_body(1)), ALIAS + API_TBL_BIN, 2)
