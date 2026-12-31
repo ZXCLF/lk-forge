@@ -77,6 +77,7 @@ from core.mt6991_patches import (
     TICKER_ENTRY_BIN,
     TICKER_EVENT_BIN,
     TICKER_STARTED_BIN,
+    TICKER_PAUSE_BIN,
     USB_INIT_PHY_CALL_BIN,
     USB_INIT_PHY_ORIG_BIN,
     THREAD_CREATE_BIN,
@@ -423,7 +424,7 @@ def run_ticker_start_case(forged: bytes):
     return snaps, started
 
 
-def run_ticker_thread_case(forged: bytes, *, loaded: int, ticks: int = 2):
+def run_ticker_thread_case(forged: bytes, *, loaded: int, ticks: int = 2, paused: bool = False):
     """Run the ticker thread loop for N event_wait timeouts, then stop."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.mem_map(ALIAS, MAP_SIZE)
@@ -435,6 +436,8 @@ def run_ticker_thread_case(forged: bytes, *, loaded: int, ticks: int = 2):
     for stub in (STUB_EVENT_WAIT, STUB_KEY_PRESSED, WDT_PET_BIN):
         uc.mem_write(ALIAS + stub, bytes.fromhex("c0035fd6"))
     uc.mem_write(ALIAS + PWR_SEQ_BIN, bytes(8))
+    if paused:
+        uc.mem_write(ALIAS + TICKER_PAUSE_BIN, struct.pack("<I", 1))
     body = _small_body(0)
     uc.mem_write(ARENA_VA, body)
     ui = bytearray(0x40)
@@ -1035,6 +1038,14 @@ def main() -> int:
     )
     detail = f"wait={r['wait']} slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']}"
     print(f"  [{'PASS' if passed else 'FAIL'}] ticker thread loaded=2: {detail}")
+    ok = ok and passed
+
+    r = run_ticker_thread_case(forged, loaded=1, ticks=2, paused=True)
+    passed = (
+        r["wait"] == 3 and r["slot"] == 0 and r["key_calls"] == [] and r["wdt_pet"] == 0
+    )
+    detail = f"wait={r['wait']} slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']}"
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker thread paused: {detail}")
     ok = ok and passed
 
     # hook sites: 0xE748 -> ticker start; old USB tick paths restored to stock.

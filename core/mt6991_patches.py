@@ -49,7 +49,7 @@ ALIAS = 0xFFFF000090700000
 # below the next one. Keep this table in sync when adding code.
 CAVE_BIN = 0xD9458
 GATE_ENTRY_BIN = 0xD9800
-FBBOOT_DISP_BIN = 0xD9924
+FBBOOT_DISP_BIN = 0x1A00
 FBBOOT_REG_BIN = 0xD99A0
 FETCH_ENTRY_BIN = 0xD99F4
 API_TBL_BIN = 0xD9C64
@@ -61,6 +61,7 @@ TICKER_START_BIN = 0x1820
 TICKER_ENTRY_BIN = 0x1900
 TICKER_EVENT_BIN = 0x1B5D74
 TICKER_STARTED_BIN = 0x1B5DB8
+TICKER_PAUSE_BIN = 0x1B5DBC
 LOGO_ENTRY_BIN = 0xD9E08
 DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
@@ -276,6 +277,7 @@ def build_mt6991_ticker_thread(
     s = _sym_va_map(prof, alias)
     event_wait = s["event_wait"]
     ev_va = alias + event_bin
+    pause_va = alias + TICKER_PAUSE_BIN
     src = f"""
 mt6991_ticker_thread:
     .word 0xD503245F                     // BTI C: thread entry is an indirect branch target
@@ -287,6 +289,10 @@ mt_ticker_loop:
     mov x0, x19
     mov w1, #{interval_ms}
     bl #{event_wait}
+    adrp x9, #{pause_va & ~0xFFF}
+    add  x9, x9, #{pause_va & 0xFFF}
+    ldr  w8, [x9]
+    cbnz w8, mt_ticker_loop
     bl #{alias + dispatch_bin}
     b mt_ticker_loop
 """
@@ -636,6 +642,7 @@ def build_mt6991_fbboot_dispatch(
     api_tbl_bin: int = API_TBL_BIN,
     continue_bin: int = CONTINUE_BIN,
     fail_bin: int = FASTBOOT_FAIL_BIN,
+    pause_bin: int = TICKER_PAUSE_BIN,
 ) -> bytes:
     """Assemble the fastboot 'boot' handler at 0xD9A80 (EVT_FASTBOOT_BOOT forwarder)."""
     s = _sym_va_map(prof, alias)
@@ -646,6 +653,10 @@ mt6991_fbboot_dispatch:
     stp x29, x30, [sp, #-0x40]!
     stp x19, x20, [sp, #0x10]
     stp x1, x2, [sp, #0x20]              // (dl_base, dl_size) event pair
+    adrp x9, #{(alias + pause_bin) & ~0xFFF}
+    add  x9, x9, #{(alias + pause_bin) & 0xFFF}
+    mov  w8, #1
+    str  w8, [x9]                        // stop ticker thread during boot handoff
     mov w0, #{WDT_EXTENDED_TICKS}
     bl #{alias + WDT_SETLEN_BIN}         // extend WDT well past staging + AVB boot
     bl #{alias + WDT_PET_BIN}            // and pet it once now
@@ -669,6 +680,9 @@ mt6991_fbboot_dispatch:
     ldp  x29, x30, [sp], #0x40
     b #{alias + continue_bin}
 fbboot_fail:
+    adrp x9, #{(alias + pause_bin) & ~0xFFF}
+    add  x9, x9, #{(alias + pause_bin) & 0xFFF}
+    str  wzr, [x9]                       // resume ticker if boot dispatch is rejected
     adr  x0, s_bad
     ldp  x19, x20, [sp, #0x10]
     ldp  x29, x30, [sp], #0x40
@@ -971,10 +985,6 @@ def emit_mt6991_minimal_patches(
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
-    assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_DISP_BIN, (hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_DISP_BIN))
-    assert FBBOOT_DISP_BIN + len(fbboot_disp) <= FBBOOT_REG_BIN, (
-        hex(FBBOOT_DISP_BIN + len(fbboot_disp)), hex(FBBOOT_REG_BIN)
-    )
     assert FBBOOT_REG_BIN + len(fbboot_reg) <= FETCH_ENTRY_BIN, (
         hex(FBBOOT_REG_BIN + len(fbboot_reg)), hex(FETCH_ENTRY_BIN)
     )
@@ -986,8 +996,14 @@ def emit_mt6991_minimal_patches(
     assert TICKER_START_BIN + len(ticker_start) <= TICKER_ENTRY_BIN, (
         hex(TICKER_START_BIN + len(ticker_start)), hex(TICKER_ENTRY_BIN)
     )
-    assert TICKER_ENTRY_BIN + len(ticker_thread) <= 0x2000, (
-        hex(TICKER_ENTRY_BIN + len(ticker_thread)), hex(0x2000)
+    assert TICKER_ENTRY_BIN + len(ticker_thread) <= FBBOOT_DISP_BIN, (
+        hex(TICKER_ENTRY_BIN + len(ticker_thread)), hex(FBBOOT_DISP_BIN)
+    )
+    assert FBBOOT_DISP_BIN + len(fbboot_disp) <= 0x2000, (
+        hex(FBBOOT_DISP_BIN + len(fbboot_disp)), hex(0x2000)
+    )
+    assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_REG_BIN, (
+        hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_REG_BIN)
     )
     assert TICKER_EVENT_BIN + 0x40 <= TICKER_STARTED_BIN, hex(TICKER_EVENT_BIN)
     assert TICKER_STARTED_BIN + 4 <= 0x1B6E88, hex(TICKER_STARTED_BIN)
@@ -1026,6 +1042,7 @@ def emit_mt6991_minimal_patches(
             ("ticker_thread", TICKER_ENTRY_BIN, ticker_thread),
             ("ticker_event", TICKER_EVENT_BIN, bytes(0x40)),
             ("ticker_started", TICKER_STARTED_BIN, bytes(4)),
+            ("ticker_pause", TICKER_PAUSE_BIN, bytes(4)),
             ("logo_entry", LOGO_ENTRY_BIN, logo),
             ("dputc_entry", DPUT_ENTRY_BIN, dput),
             ("gate_entry", GATE_ENTRY_BIN, gate),
@@ -1233,6 +1250,7 @@ __all__ = [
     "TICKER_ENTRY_BIN",
     "TICKER_EVENT_BIN",
     "TICKER_STARTED_BIN",
+    "TICKER_PAUSE_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
