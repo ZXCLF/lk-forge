@@ -72,11 +72,17 @@ from core.mt6991_patches import (
     CAVE_BIN,
     API_TBL_BIN,
     TICK_ENTRY_BIN,
-    IDLE_TICK_BIN,
-    IDLE_HOOK_BIN,
-    IDLE_LAST_BIN,
-    FASTBOOT_USB_RECV_DOOR_BIN,
-    FASTBOOT_USB_STATE_FN_BIN,
+    TICK_DISPATCH_BIN,
+    TICKER_START_BIN,
+    TICKER_ENTRY_BIN,
+    TICKER_EVENT_BIN,
+    TICKER_STARTED_BIN,
+    USB_INIT_PHY_CALL_BIN,
+    USB_INIT_PHY_ORIG_BIN,
+    THREAD_CREATE_BIN,
+    THREAD_PREP_BIN,
+    THREAD_RESUME_BIN,
+    EVENT_INIT_BIN,
     LOGO_ENTRY_BIN,
     DPUT_ENTRY_BIN,
     DPUT_ORIG_BIN,
@@ -124,8 +130,11 @@ STUB_BIO_READ = 0x843AC
 STUB_BIO_CLOSE = 0x8429C
 STUB_MEMALIGN = 0x8584C
 STUB_EVENT_WAIT = 0x15450
-STUB_CURRENT_TIME = 0x147D0
-STUB_USB_STATE_FN = 0xA298
+STUB_EVENT_INIT = 0x15384
+STUB_THREAD_CREATE = 0x1589C
+STUB_THREAD_PREP = 0x15AC0
+STUB_THREAD_RESUME = 0x158CC
+STUB_USB_INIT_PHY = 0x648A4
 STUB_LOGO_ORIG = 0x9F690
 STUB_SET_NONRST2 = 0x46B10
 STUB_KEY_PRESSED = 0x2997C
@@ -360,100 +369,62 @@ def run_case(
     }
 
 
-def run_tick_wait_sequence(forged: bytes, *, loaded: int, results: list[int], slot_base: int = ARENA_VA, key_results: list[int] | None = None):
-    """Run the USB-recv wait wrapper with a scripted event_wait return sequence."""
+def run_ticker_start_case(forged: bytes):
+    """Run the one-shot ticker start hook twice (create once, then replay only)."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.mem_map(ALIAS, MAP_SIZE)
     uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
-    uc.mem_map(ARENA_VA, ARENA_SIZE)
     uc.mem_map(STACK_VA, STACK_SIZE)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
-    uc.mem_write(ALIAS + STUB_EVENT_WAIT, bytes.fromhex("c0035fd6"))
-    uc.mem_write(ALIAS + STUB_KEY_PRESSED, bytes.fromhex("c0035fd6"))
-    uc.mem_write(ALIAS + WDT_PET_BIN, bytes.fromhex("c0035fd6"))
-    uc.mem_write(ALIAS + PWR_SEQ_BIN, bytes(8))  # pwr_seq + prev (0x1BA2A4/0x1BA2A8)
-
-    body = _small_body(0x42)
-    uc.mem_write(ARENA_VA, body)
-    ui = bytearray(0x40)
-    struct.pack_into("<I", ui, 0x00, loaded)
-    struct.pack_into("<Q", ui, 0x20, slot_base)
-    struct.pack_into("<Q", ui, 0x28, ARENA_VA)
-    struct.pack_into("<I", ui, 0x30, len(body))
-    uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
-
-    st = {
-        "wait": 0, "wait_args": [], "idx": 0, "slot": 0, "slot_args": [],
-        "returned": False, "key_calls": [], "key_idx": 0, "wdt_pet": 0,
-    }
-
+    for stub in (STUB_EVENT_INIT, STUB_THREAD_CREATE, STUB_THREAD_PREP, STUB_THREAD_RESUME, STUB_USB_INIT_PHY):
+        uc.mem_write(ALIAS + stub, bytes.fromhex("c0035fd6"))
+    snaps = []
+    cur = {}
+    done = [False]
     def hook(uc, address, size, _ud):
         if address == SENTINEL:
-            st["returned"] = True
+            done[0] = True
             uc.emu_stop()
             return
-        if address == ALIAS + STUB_EVENT_WAIT:
-            st["wait"] += 1
-            st["wait_args"].append((
-                uc.reg_read(UC_ARM64_REG_X0),
-                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
-            ))
-            idx = st["idx"]
-            assert idx < len(results), "event_wait called more than supplied results"
-            uc.reg_write(UC_ARM64_REG_X0, results[idx] & 0xFFFFFFFF)
-            st["idx"] += 1
+        if address == ALIAS + STUB_EVENT_INIT:
+            cur["event_init"] = tuple(uc.reg_read(r) & (0xFFFFFFFFFFFFFFFF if r != UC_ARM64_REG_X1 and r != UC_ARM64_REG_X2 else 0xFFFFFFFF) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
-        if address == ARENA_VA:
-            st["slot"] += 1
-            st["slot_args"].append((
-                uc.reg_read(UC_ARM64_REG_X0),
-                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
-                uc.reg_read(UC_ARM64_REG_X2),
-                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
-            ))
-            return
-        if address == ALIAS + WDT_PET_BIN:
-            st["wdt_pet"] += 1
+        if address == ALIAS + STUB_THREAD_CREATE:
+            x0 = uc.reg_read(UC_ARM64_REG_X0)
+            raw = bytes(uc.mem_read(x0, 32))
+            name = raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            cur["create"] = (name, uc.reg_read(UC_ARM64_REG_X1), uc.reg_read(UC_ARM64_REG_X2),
+                             uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF, uc.reg_read(UC_ARM64_REG_X4) & 0xFFFFFFFF)
+            uc.reg_write(UC_ARM64_REG_X0, 0xBEEF)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
-        if address == ALIAS + STUB_KEY_PRESSED:
-            st["key_calls"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
-            idx = st["key_idx"]
-            val = key_results[idx] if key_results is not None and idx < len(key_results) else 0
-            st["key_idx"] += 1
-            uc.reg_write(UC_ARM64_REG_X0, val)
+        if address in (ALIAS + STUB_THREAD_PREP, ALIAS + STUB_THREAD_RESUME):
+            key = "prep" if address == ALIAS + STUB_THREAD_PREP else "resume"
+            cur[key] = uc.reg_read(UC_ARM64_REG_X0)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
-
+        if address == ALIAS + STUB_USB_INIT_PHY:
+            cur["orig"] = cur.get("orig", 0) + 1
+            uc.reg_write(UC_ARM64_REG_X0, 0x1234)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
     uc.hook_add(UC_HOOK_CODE, hook)
-    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
-    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
-    uc.reg_write(UC_ARM64_REG_X0, EVENT_PTR)
-    uc.reg_write(UC_ARM64_REG_X1, 0xFFFFFFFFFFFFFFFF)
-    for reg, val in zip((UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X21,
-                         UC_ARM64_REG_X22, UC_ARM64_REG_X23, UC_ARM64_REG_X24), REG_GUARD):
-        uc.reg_write(reg, val)
-    try:
-        uc.emu_start(ALIAS + TICK_ENTRY_BIN, 0, timeout=0, count=200000)
-    except Exception as exc:
-        raise RuntimeError(f"tick wait unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
-    regs = [uc.reg_read(r) for r in (UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X21,
-                                     UC_ARM64_REG_X22, UC_ARM64_REG_X23, UC_ARM64_REG_X24)]
-    return {
-        **st,
-        "x0": uc.reg_read(UC_ARM64_REG_X0),
-        "x1": uc.reg_read(UC_ARM64_REG_X1),
-        "regs_ok": regs == REG_GUARD,
-        "pwr_seq": struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN, 4)))[0],
-        "pwr_prev": struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN + 4, 4)))[0],
-    }
+    for _ in range(2):
+        cur = {}
+        done[0] = False
+        uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+        uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+        uc.emu_start(ALIAS + TICKER_START_BIN, 0, timeout=0, count=100000)
+        assert done[0], "ticker start hook did not return through original"
+        snaps.append({**cur, "x0": uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF})
+    started = struct.unpack("<I", bytes(uc.mem_read(ALIAS + TICKER_STARTED_BIN, 4)))[0]
+    return snaps, started
 
 
-def run_idle_tick_calls(forged: bytes, *, loaded: int, times: list[int],
-                       key_results: list[int] | None = None, slot_base: int = ARENA_VA):
-    """Run the 0xE4D4 idle-tick hook N times with scripted current_time values."""
+def run_ticker_thread_case(forged: bytes, *, loaded: int, ticks: int = 2):
+    """Run the ticker thread loop for N event_wait timeouts, then stop."""
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     uc.mem_map(ALIAS, MAP_SIZE)
     uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
@@ -461,40 +432,32 @@ def run_idle_tick_calls(forged: bytes, *, loaded: int, times: list[int],
     uc.mem_map(STACK_VA, STACK_SIZE)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
-    for stub in (STUB_CURRENT_TIME, STUB_USB_STATE_FN, STUB_KEY_PRESSED, WDT_PET_BIN):
+    for stub in (STUB_EVENT_WAIT, STUB_KEY_PRESSED, WDT_PET_BIN):
         uc.mem_write(ALIAS + stub, bytes.fromhex("c0035fd6"))
     uc.mem_write(ALIAS + PWR_SEQ_BIN, bytes(8))
     body = _small_body(0)
     uc.mem_write(ARENA_VA, body)
     ui = bytearray(0x40)
     struct.pack_into("<I", ui, 0x00, loaded)
-    struct.pack_into("<Q", ui, 0x20, slot_base)
+    struct.pack_into("<Q", ui, 0x20, ARENA_VA)
     struct.pack_into("<Q", ui, 0x28, ARENA_VA)
     struct.pack_into("<I", ui, 0x30, len(body))
     uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
-    st = {"slot": 0, "slot_args": [], "key_calls": [], "wdt_pet": 0,
-          "state": [], "time_idx": 0, "key_idx": 0, "hit_state": False}
+    st = {"wait": 0, "wait_args": [], "slot": 0, "slot_args": [], "key_calls": [], "wdt_pet": 0}
     def hook(uc, address, size, _ud):
-        if address == ALIAS + STUB_CURRENT_TIME:
-            idx = st["time_idx"]
-            assert idx < len(times), "current_time called more than supplied times"
-            uc.reg_write(UC_ARM64_REG_X0, times[idx])
-            st["time_idx"] += 1
+        if address == ALIAS + STUB_EVENT_WAIT:
+            st["wait"] += 1
+            st["wait_args"].append((uc.reg_read(UC_ARM64_REG_X0), uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF))
+            if st["wait"] > ticks:
+                uc.emu_stop()
+                return
+            uc.reg_write(UC_ARM64_REG_X0, 0xFFFFFFF3)  # -13
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
-            return
-        if address == ALIAS + STUB_USB_STATE_FN:
-            st["state"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
-            st["hit_state"] = True
-            uc.emu_stop()
             return
         if address == ARENA_VA:
             st["slot"] += 1
-            st["slot_args"].append((
-                uc.reg_read(UC_ARM64_REG_X0),
-                uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
-                uc.reg_read(UC_ARM64_REG_X2),
-                uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF,
-            ))
+            st["slot_args"].append((uc.reg_read(UC_ARM64_REG_X0), uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF,
+                                     uc.reg_read(UC_ARM64_REG_X2), uc.reg_read(UC_ARM64_REG_X3) & 0xFFFFFFFF))
             return
         if address == ALIAS + WDT_PET_BIN:
             st["wdt_pet"] += 1
@@ -502,22 +465,13 @@ def run_idle_tick_calls(forged: bytes, *, loaded: int, times: list[int],
             return
         if address == ALIAS + STUB_KEY_PRESSED:
             st["key_calls"].append(uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF)
-            idx = st["key_idx"]
-            val = key_results[idx] if key_results is not None and idx < len(key_results) else 0
-            st["key_idx"] += 1
-            uc.reg_write(UC_ARM64_REG_X0, val)
+            uc.reg_write(UC_ARM64_REG_X0, 0)
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
             return
     uc.hook_add(UC_HOOK_CODE, hook)
-    for _ in times:
-        st["hit_state"] = False
-        uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
-        uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
-        uc.emu_start(ALIAS + IDLE_HOOK_BIN, 0, timeout=0, count=100000)
-        assert st["hit_state"], "idle hook did not tail-call usb_state_set"
-    st["pwr_seq"] = struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN, 4)))[0]
-    st["pwr_prev"] = struct.unpack("<I", bytes(uc.mem_read(ALIAS + PWR_SEQ_BIN + 4, 4)))[0]
-    st["last_time"] = struct.unpack("<Q", bytes(uc.mem_read(ALIAS + IDLE_LAST_BIN, 8)))[0]
+    uc.reg_write(UC_ARM64_REG_SP, STACK_VA + STACK_SIZE - 0x1000)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.emu_start(ALIAS + TICKER_ENTRY_BIN, 0, timeout=0, count=200000)
     return st
 
 
@@ -1039,130 +993,63 @@ def main() -> int:
     print(f"  [{'PASS' if passed else 'FAIL'}] TTBR1 invalid entry: {detail}")
     ok = ok and passed
 
-    # ---- Fastboot tick wait wrapper ----------------------------------------------
-    want_tick_args = (ARENA_VA, len(_small_body(0x42)), ALIAS + API_TBL_BIN, 3)
-
-    # 9) event already signaled -> no slot call, return 0.
-    r = run_tick_wait_sequence(forged, loaded=1, results=[0])
-    passed = (
-        r["returned"] and r["wait"] == 1 and r["wait_args"] == [(EVENT_PTR, 50)]
-        and r["slot"] == 0 and r["x0"] == 0 and r["regs_ok"]
-    )
-    detail = (
-        f"wait={r['wait']} slot={r['slot']} x0=0x{r['x0']:X} regs_ok={r['regs_ok']}"
-    )
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick wait event immediate: {detail}")
-    ok = ok and passed
-
-    # 10) two timeouts then event -> two slot ticks, return 0.
-    r = run_tick_wait_sequence(forged, loaded=1, results=[-13, -13, 0])
-    passed = (
-        r["returned"] and r["wait"] == 3 and r["wait_args"] == [(EVENT_PTR, 50)] * 3
-        and r["slot"] == 2 and all(a == want_tick_args for a in r["slot_args"])
-        and r["x0"] == 0 and r["regs_ok"]
-    )
-    detail = (
-        f"wait={r['wait']} slot={r['slot']} args_ok={all(a == want_tick_args for a in r['slot_args'])} "
-        f"x0=0x{r['x0']:X} regs_ok={r['regs_ok']}"
-    )
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick wait timeout->tick x2: {detail}")
-    ok = ok and passed
-
-    # 11) non-timeout error propagates unchanged, no slot call.
-    r = run_tick_wait_sequence(forged, loaded=1, results=[-5])
-    passed = (
-        r["returned"] and r["wait"] == 1 and r["slot"] == 0
-        and (r["x0"] & 0xFFFFFFFF) == 0xFFFFFFFB and r["regs_ok"]
-    )
-    detail = f"wait={r['wait']} slot={r['slot']} x0=0x{r['x0']:X} regs_ok={r['regs_ok']}"
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick wait error propagate: {detail}")
-    ok = ok and passed
-
-    # 12) loaded != 1 -> timeouts keep waiting, no slot call.
-    r = run_tick_wait_sequence(forged, loaded=2, results=[-13, 0])
-    passed = (
-        r["returned"] and r["wait"] == 2 and r["slot"] == 0
-        and r["x0"] == 0 and r["regs_ok"]
-    )
-    detail = f"wait={r['wait']} slot={r['slot']} x0=0x{r['x0']:X} regs_ok={r['regs_ok']}"
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick wait loaded=2 no dispatch: {detail}")
-    ok = ok and passed
-
-    # 13) hook sites: 0xE534 -> tick entry; 0xA8DC stays stock bl memalign.
+    # ---- USB-independent ticker thread -------------------------------------------
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-    hook_ins = next(iter(md.disasm(forged[0x200 + 0xE534:0x200 + 0xE538], 0xE534)))
-    mem_ins = next(iter(md.disasm(forged[0x200 + 0xA8DC:0x200 + 0xA8E0], 0xA8DC)))
+    snaps, started = run_ticker_start_case(forged)
+    first, second = snaps
+    exp_ev_va = ALIAS + TICKER_EVENT_BIN
     passed = (
-        hook_ins.mnemonic == "bl" and int(hook_ins.op_str.lstrip("#"), 16) == TICK_ENTRY_BIN
-        and mem_ins.mnemonic == "bl" and int(mem_ins.op_str.lstrip("#"), 16) == STUB_MEMALIGN
-    )
-    print(
-        f"  [{'PASS' if passed else 'FAIL'}] tick hooks: E534 -> {hook_ins.op_str}; "
-        f"A8DC -> {mem_ins.op_str}"
-    )
-    ok = ok and passed
-
-    # 13b) power-key poll: only 0->1 edges bump pwr_seq; release updates prev.
-    r = run_tick_wait_sequence(forged, loaded=1, results=[-13, -13, -13, -13, 0], key_results=[1, 1, 0, 1])
-    passed = (
-        r["returned"] and r["slot"] == 4 and r["key_calls"] == [2, 2, 2, 2]
-        and r["pwr_seq"] == 2 and r["pwr_prev"] == 1 and r["regs_ok"]
-        and r["wdt_pet"] == 4
-    )
-    detail = f"keys={r['key_calls']} pwr_seq={r['pwr_seq']} prev={r['pwr_prev']} slot={r['slot']} regs_ok={r['regs_ok']}"
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick power-key edge counter: {detail}")
-    ok = ok and passed
-
-    # 13c) loaded!=1 -> no power polling and no pwr_seq increment.
-    r = run_tick_wait_sequence(forged, loaded=2, results=[-13, 0], key_results=[1])
-    passed = (
-        r["returned"] and r["slot"] == 0 and r["key_calls"] == []
-        and r["pwr_seq"] == 0 and r["regs_ok"]
-    )
-    detail = f"keys={r['key_calls']} pwr_seq={r['pwr_seq']} regs_ok={r['regs_ok']}"
-    print(f"  [{'PASS' if passed else 'FAIL'}] tick loaded=2 no power poll: {detail}")
-    ok = ok and passed
-
-    # 13d) no-host idle path: 50 ms throttle dispatches tick, replays state=3.
-    r = run_idle_tick_calls(forged, loaded=1, times=[1000, 1020, 1050, 1070], key_results=[1, 0])
-    want_idle_args = (ARENA_VA, len(_small_body(0)), ALIAS + API_TBL_BIN, 3)
-    passed = (
-        r["slot"] == 2 and all(a == want_idle_args for a in r["slot_args"])
-        and r["wdt_pet"] == 2 and r["key_calls"] == [2, 2]
-        and r["pwr_seq"] == 1 and r["last_time"] == 1050
-        and r["state"] == [3, 3, 3, 3]
+        started == 1
+        and first.get("event_init") == (exp_ev_va, 0, 1)
+        and first.get("create") == ("lk_tick", ALIAS + TICKER_ENTRY_BIN, 0, 0x1f, 0x4000)
+        and first.get("prep") == 0xBEEF and first.get("resume") == 0xBEEF
+        and first.get("orig") == 1 and first.get("x0") == 0x1234
+        and second.get("event_init") is None and second.get("create") is None
+        and second.get("prep") is None and second.get("resume") is None
+        and second.get("orig") == 1 and second.get("x0") == 0x1234
     )
     detail = (
-        f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']} "
-        f"pwr_seq={r['pwr_seq']} last={r['last_time']} state={r['state']}"
+        f"started={started} first_ev={first.get('event_init')} create={first.get('create')} "
+        f"prep={first.get('prep')} resume={first.get('resume')} orig={first.get('orig')}/{second.get('orig')}"
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick throttle/no-host: {detail}")
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker start one-shot: {detail}")
     ok = ok and passed
 
-    # 13e) idle path loaded!=1: WDT still petted, no key poll, no slot tick.
-    r = run_idle_tick_calls(forged, loaded=2, times=[100, 150])
+    r = run_ticker_thread_case(forged, loaded=1, ticks=2)
+    want_tick_args = (ARENA_VA, len(_small_body(0)), ALIAS + API_TBL_BIN, 3)
     passed = (
-        r["slot"] == 0 and r["key_calls"] == [] and r["wdt_pet"] == 2
-        and r["last_time"] == 150 and r["state"] == [3, 3]
+        r["wait"] == 3 and r["wait_args"] == [(exp_ev_va, 50)] * 3
+        and r["slot"] == 2 and all(a == want_tick_args for a in r["slot_args"])
+        and r["wdt_pet"] == 2 and r["key_calls"] == [2, 2]
     )
-    detail = f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']} last={r['last_time']} state={r['state']}"
-    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick loaded=2: {detail}")
+    detail = (
+        f"wait={r['wait']} args_ok={r['wait_args'] == [(exp_ev_va, 50)] * 3} "
+        f"slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']}"
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker thread loop ticks: {detail}")
     ok = ok and passed
 
-    # 13f) idle hook site: 0xE4D4 -> idle entry; tail cave populated; timestamp zero.
-    idle_ins = next(iter(md.disasm(forged[0x200 + FASTBOOT_USB_RECV_DOOR_BIN:0x200 + FASTBOOT_USB_RECV_DOOR_BIN + 4], FASTBOOT_USB_RECV_DOOR_BIN)))
-    tail_code = forged[0x200 + IDLE_TICK_BIN:0x200 + IDLE_HOOK_BIN]
-    last_zero = forged[0x200 + IDLE_LAST_BIN:0x200 + IDLE_LAST_BIN + 8] == bytes(8)
-    page_split = IDLE_HOOK_BIN < 0x100000 and IDLE_LAST_BIN >= 0x100000
+    r = run_ticker_thread_case(forged, loaded=2, ticks=2)
     passed = (
-        idle_ins.mnemonic == "bl" and int(idle_ins.op_str.lstrip("#"), 16) == IDLE_HOOK_BIN
-        and any(tail_code) and last_zero and page_split
+        r["wait"] == 3 and r["slot"] == 0 and r["key_calls"] == [] and r["wdt_pet"] == 2
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] idle tick hook site: {idle_ins.mnemonic} {idle_ins.op_str}; last_zero={last_zero}; page_split={page_split}")
+    detail = f"wait={r['wait']} slot={r['slot']} wdt={r['wdt_pet']} keys={r['key_calls']}"
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker thread loaded=2: {detail}")
     ok = ok and passed
 
+    # hook sites: 0xE748 -> ticker start; old USB tick paths restored to stock.
+    hook_ins = next(iter(md.disasm(forged[0x200 + USB_INIT_PHY_CALL_BIN:0x200 + USB_INIT_PHY_CALL_BIN + 4], USB_INIT_PHY_CALL_BIN)))
+    wait_ins = next(iter(md.disasm(forged[0x200 + 0xE534:0x200 + 0xE538], 0xE534)))
+    state_ins = next(iter(md.disasm(forged[0x200 + 0xE4D4:0x200 + 0xE4D8], 0xE4D4)))
+    passed = (
+        hook_ins.mnemonic == "bl" and int(hook_ins.op_str.lstrip("#"), 16) == TICKER_START_BIN
+        and wait_ins.mnemonic == "bl" and int(wait_ins.op_str.lstrip("#"), 16) == 0x15450
+        and state_ins.mnemonic == "bl" and int(state_ins.op_str.lstrip("#"), 16) == 0xA298
+    )
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker hook site: E748->{hook_ins.op_str}; E534->{wait_ins.op_str}; E4D4->{state_ins.op_str}")
+    ok = ok and passed
 
-    # ---- Fastboot logo trampoline ------------------------------------------------
+    # ---- Fastboot logo trampoline ------------------------------------------------ ------------------------------------------------
     want_logo_args = (ARENA_VA, len(_small_body(1)), ALIAS + API_TBL_BIN, 2)
 
     # 14) loaded=1, slot returns 1 -> skip stock logo.

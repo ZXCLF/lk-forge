@@ -12,7 +12,7 @@
 | 当前固件 | ColorOS 16.0.8.300（CN01），profile 固件 ID：`plc110-16.0.8.300` |
 | 工作槽 / 兜底槽 | `lk_a` / `lk_b` |
 | 已适配 profile | `profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml` |
-| 补丁数 | 24 条（全部为 profile 声明的 `[[patch]]`） |
+| 补丁数 | 23 条（全部为 profile 声明的 `[[patch]]`） |
 | 基线镜像 | `out/mt6991/base/lk_acc5u_universal.img`，10,727,424 B，SHA-256 `808d7311c0c6e3b4b9174c90ad255d42dd309ebae0062096863de5a9b9d7eb8c`（本地文件，不入库） |
 
 **基线不是原厂裸 LK**：它已包含 `lk-universal-patch.py` 的 9 处伪回锁定/安全/UFS 写保护补丁，记录在 `profiles/devices/oneplus/ace-5-ultra/fw/forbidden_spans.json`（`lock_state_check`、`global_state_read`、`orange_skip`、`rpmb_state_read`、`csel_force`、`state_write_stub`、`ufs_swp_gate_1/2`、`bl2_security_check`）。Forge 补丁不得覆盖这些区间。这些补丁不改变 fastboot 的 `product` 变量。
@@ -31,8 +31,8 @@
 ### 2.2 仅离线验证 / 待刷机确认
 
 - 极光主题设备名解析：已修改 `amb_resolve_device_model()` 忽略 MTK 平台式 `product`（如 `k6991v1_64`），回退显示 profile 的 `OnePlus Ace 5 Ultra (PLC110)`；离线仿真 `emu_fbui_ambient.py` PASS，**尚未刷机确认显示效果**。
-- USB 主机无关 tick：tick 分发与 50 ms 节流的 idle 钩子代码放在 `.text` 零填充区（`0x1788..0x1854`），8 B 节流时间戳放在尾部数据零区 `0x1B5E90`（可写、NX）；USB recv 无主机/排队失败路径（`0xE4D4`）也会触发 tick。实测证据：尾部 `0x1B5D74` 取指触发 instruction abort（NX）；`.text` 页为 RX，向 `0x1858` 写入触发 data fault（`FAR 0xFFFF000090701858`），因此时间戳必须留在数据区。仅离线仿真通过，尚未上机复验。
-- 最新 `lk_a_menu_ambient.img`（`3e33f4cf…`）尚未上机复验；刷入前请以真机结果为准。
+- 独立 ticker 线程：在 `usb_init` 的 `0xE748` 调用点一次性创建 LK 线程（`thread_create`/`thread_resume`，50 ms `event_wait` 私有事件循环），线程入口 `0x1900` 直接调用共享 tick dispatcher；事件结构与 started 标志放在尾部数据零区 `0x1B5D74..0x1B5DBC`（可写、NX），不再依赖 USB recv 路径（旧 `0xE534`/`0xE4D4` 钩子已还原为原厂指令）。仅离线仿真通过，尚未上机复验。
+- 最新 `lk_a_menu_ambient.img`（`2309040b…`）尚未上机复验；刷入前请以真机结果为准。
 - `verify/emu_mt6991_loader.py`、`verify/emu_mt6991_fetch.py` 均 PASS；`verify/run_all.py` 12/12 PASS（1 SKIP EMU_V24）；`build-verify` PASS，P3 24 条补丁回读一致。
 
 ### 2.3 尚未完成或尚未完成验证
@@ -46,7 +46,7 @@
 - **`oem stg1` 未移植**：MT6991 LK 无 `oem stg1`，槽区/菜单只能通过 `fastboot flash lk_a` 整镜像更新，无法热替换 SLTX。
 - **expdb 完整取证未适配**：`scripts/diag_expdb.py` 仍依赖 Z8 私有 fetch 工具 + `0x7E00000/2MiB` 布局，不适用于 MT6991 的 128 MiB（`0x8000000`）expdb；目前日志走 `fastboot oem dump_pllk_log`（20 B/INFO 的文本流），整段 expdb 仍靠 MTKFlasher 深刷。`fastboot fetch expdb` 因原厂动态 `partition-size` 列表不含 `expdb` 会报主机侧 `Invalid partition size`（`system → expdb` 别名方案已撤回）。
 - **文档/claims 收尾未做**：`plc110-16.0.8.300.claims.json` 的 `coordinate` 仍是模板值 `0xFFFF000080000000`（应为 `0xFFFF000090700000`）、`firmware` 为 `cos15-v1`；README 的“一键 expdb 抓取”对 MT6991 尚不成立；是否将两份 MT6991 仿真接入 `run_all.py` 待决定。
-- **cave 空间**：文本尾 cave `0xD9458..0xDA000` 仍为满；tick 代码使用 `.text` 零填充区 `0x1788..0x1854`（`exec_verified=true`，RX）；8 B 节流时间戳使用尾部数据零区 `0x1B5E90`（可写、NX）。payload 尾部数据零区 `0x1B5D74` 已实测 NX（`0xFFFF0000908B5D74` Permission fault），不能放代码。
+- **cave 空间**：文本尾 cave `0xD9458..0xDA000` 仍为满；tick dispatcher 与 ticker 线程代码使用 `.text` 零填充区 `0x1788..~0x1940`（`exec_verified=true`，RX）；私有 event 结构与 started 标志使用尾部数据零区 `0x1B5D74..0x1B5DBC`（可写、NX）。payload 尾部数据零区 `0x1B5D74` 已实测 NX（`0xFFFF0000908B5D74` Permission fault），不能放代码。
 - **Git/交付**：分支 `feat/mt6991-ace5-ultra`，提交 `555ed7e`（移植主体）与 `32d8e87`（设备名解析修复）；尚未 push / 开 PR / 合并 `main`。
 
 ## 3. 移植难点与关键修复
@@ -67,7 +67,7 @@
 
 ### 3.3 WDT 与 fastboot 长流程
 
-- LK 默认 WDT 约 30 s，fastboot 空闲循环不喂狗；tick 包装器在 `event_wait` 超时分支调用共享 dispatcher（喂 WDT、轮询电源键、发 `EVT_FASTBOOT_TICK`）；无 USB 主机时 `0xE4D4` idle 钩子按 50 ms 节流调用同一 dispatcher，避免只依赖 USB 成功路径；boot 分发入口先把超时延长到 120 s（`WDT_EXTENDED_TICKS = 0x78`）。
+- LK 默认 WDT 约 30 s，fastboot 空闲循环不喂狗；独立 ticker 线程每 50 ms 通过私有 `event_wait` 超时调用共享 dispatcher（喂 WDT、轮询电源键、发 `EVT_FASTBOOT_TICK`），不依赖 USB 主机/接收路径；boot 分发入口先把超时延长到 120 s（`WDT_EXTENDED_TICKS = 0x78`）。
 
 ### 3.4 RAM `fastboot boot` 多次失败后的关键修复
 
@@ -122,10 +122,10 @@
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `b605e3e4408c6e808161bf00d6ef461214a704eaf19c25e95ed91d82570b175b` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `3e33f4cf97713cc004477083c0b77c8701d0d072f2dcae2d333515bc9b93a7a2` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `ad7a3166098cd8b4ca4a30de3a41e894ec3b29cbc16084d390048860fa7f3894` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `b69038106f620f37b73427cc43aad380200db7f9f5791da5030264ba3746777e` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `93c73e1fa85b7b8a7b7f0c9e4dadaf026c6f7e9166e3cef2e232b3b90d3c7b90` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `2309040b05d89ec5cff2baea250d22ed8d7ad5fa26345a4b21cd8895f9cd84c7` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `8521b8f2bd2e7c529f8bdf12b8239b4fa6ccfa4ba59c4615a266fb9e0f9e4d43` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `d3833eb2c40e8a6c572eff7b81270931abfbc42fc660d527fea43960c0e21f9a` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_ambient.sltx` | 49,112 B | `784fcbc21ea0bc413246c4465503062b483bd5f6b299c88c6e028f47bdf6f3ca` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_pro.sltx` | 36,168 B | `ac62f875723a852eff470f26f22e50dfe916e203e02f083e55a59a0220907371` |
 
@@ -141,7 +141,7 @@ out/.venv/bin/python verify/emu_mt6991_fetch.py
 out/.venv/bin/python verify/emu_fbui_ambient.py
 out/.venv/bin/python verify/run_all.py
 
-# 构建验证（24 条补丁回读；G5 无 mtksign 时按约定 skip）
+# 构建验证（23 条补丁回读；G5 无 mtksign 时按约定 skip）
 out/.venv/bin/python scripts/port_wizard.py build-verify \
   --device oneplus/ace-5-ultra --fw plc110-16.0.8.300 \
   --stock out/mt6991/base/lk_acc5u_universal.img --allow-skip G5
@@ -166,7 +166,7 @@ fastboot boot /path/to/boot_a.bin
 
 ## 7. 后续待办（按优先级）
 
-1. 刷最新 `lk_a_menu_ambient.img`（`3e33f4cf…`）上机：确认极光主题设备名显示为 profile model，并验证不接电脑进入 fastboot 时 Forge 屏/按键正常、接电脑后 fastboot 命令正常（代码位于 `.text` 0x1788，时间戳位于数据区 0x1B5E90）。
+1. 刷最新 `lk_a_menu_ambient.img`（`2309040b…`）上机：确认极光主题设备名显示为 profile model，并验证连接→拔线→等待数秒按键仍有效→重连；同时确认真机不会因新 ticker 线程创建/调度异常（若异常可回退旧镜像）。
 2. 移植写保护 Block 3A（`write_guard=true`、`CAP_WRITE_GUARD`、MT6991 flash/erase hook + 仿真负控制）。
 3. 决定 expdb 取证件路线：给 MT6991 写 `oem dump_pllk_log` 解析/落盘工具，或在 LK 上做通用 `partition-size:<任意分区>` getvar 支持后恢复 `fastboot fetch expdb`。
 4. 视需要移植 `oem stg1` 实现槽区热更新（当前只能整刷 `lk_a`）。

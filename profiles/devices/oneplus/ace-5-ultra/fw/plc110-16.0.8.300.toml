@@ -368,7 +368,7 @@ end           = 0x2000
 status        = "VERIFIED"
 src           = "text-section padding hole"
 exec_verified = true
-provenance    = ".text zero padding between function stubs (BTI C / branch), static all-zero 2168 B, pc_refs=0; RX page verified by runtime execution of tick dispatcher/idle hook"
+provenance    = ".text zero padding between function stubs (BTI C / branch), static all-zero 2168 B, pc_refs=0; RX page verified by runtime execution; holds tick dispatcher + ticker spawn/thread code"
 
 [[cave]]
 name          = "zero_cand_2_0x370"
@@ -413,7 +413,7 @@ end           = 0x1B5E98
 status        = "INFERRED"
 src           = "scan_holes:static"
 exec_verified = false
-provenance    = "data zero run (292 B, pc_refs=0); NX at runtime (instruction abort PC 0xFFFF0000908B5D74); only 8 B at 0x1B5E90 used as writable 50 ms tick timestamp; never use for code"
+provenance    = "data zero run (292 B, pc_refs=0); NX at runtime (instruction abort PC 0xFFFF0000908B5D74); 0x1B5D74..0x1B5DB4 event struct + 0x1B5DB8 started flag for ticker thread (writable data); never use for code"
 
 [[cave]]
 name          = "zero_cand_7_0x12F560"
@@ -488,49 +488,40 @@ write_bytes = "4c4b415056310000e8a570900000ffff184378900000ffffac4378900000ffff9
 note = "224 B L1ApiTable (28 entries, +vol_down_key_check @0xD0, +dprintf log @0xD8)"
 
 [[patch]]
-name = "mt6991_tick_wait_hook"
-container = "lk"
-body_off = 0xe534
-file = 0xe734
-expect_bytes = "c71b0094"
-write_bytes = "042e0394"
-note = "bl event_wait -> USB-recv tick wait wrapper"
-
-[[patch]]
-name = "mt6991_tick_wait_entry"
-container = "lk"
-body_off = 0xd9d44
-file = 0xd9f44
-expect_bytes = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-write_bytes = "fd7bbea9f30b00f9f30300aae00313aa41068052beedfc97a00000341f34003181000054889efc97f9ffff1700008052f30b40f9fd7bc2a8c0035fd6"
-note = "60 B event_wait timeout tick wrapper (50 ms)"
-
-[[patch]]
 name = "mt6991_tick_dispatch"
 container = "lk"
 body_off = 0x1788
 file = 0x1988
 expect_bytes = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
 write_bytes = "fd7bbca9f45701a9f61300f93e150194d40d00b094821091880240b91f05007101030054d60d00b0d6920a914000805271a0009408000012c90640b91f01096bc0000054c80600b988000034ca0240b94a050011ca0200b9951240f9350100b4891640f9e90000b4e00315aa813240b9c2060090429031916300805220013fd6f61340f9f45741a9fd7bc4a8c0035fd6"
-note = "144 B USB-independent tick body (WDT pet + power-key edge + EVT_FASTBOOT_TICK)"
+note = "144 B tick body (WDT pet + power-key edge + EVT_FASTBOOT_TICK)"
 
 [[patch]]
-name = "mt6991_idle_tick_entry"
+name = "mt6991_ticker_start_hook"
+container = "lk"
+body_off = 0xe748
+file = 0xe948
+expect_bytes = "57580194"
+write_bytes = "36ccff97"
+note = "bl usb_init phy -> one-shot create/resume independent ticker thread, then replay"
+
+[[patch]]
+name = "mt6991_ticker_start_entry"
 container = "lk"
 body_off = 0x1820
 file = 0x1a20
-expect_bytes = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-write_bytes = "fd7bbfa9eb4b0094a90d009029413a912a0140f90b000acb7fc900f163000054200100f9d1ffff97fd7bc1a86000805292220014"
-note = "52 B 50 ms-throttled tick from USB-recv no-host path"
+expect_bytes = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+write_bytes = "fd7bbda9f30b00f9f40f00f9a90d009029e13691280140b9a802003528008052280100b9b30d009073d23591e00313aa0100805222008052cb4e0094000200100100009021002491e2031faae3038052040088520a500094a00000b4f40300aa90500094e00314aa11500094f40f40f9f30b40f9fd7bc3a8038c01146c6b5f7469636b00"
+note = "132 B ticker thread one-shot spawn wrapper"
 
 [[patch]]
-name = "mt6991_fastboot_idle_tick_hook"
+name = "mt6991_ticker_thread_entry"
 container = "lk"
-body_off = 0xe4d4
-file = 0xe6d4
-expect_bytes = "71efff97"
-write_bytes = "d3ccff97"
-note = "bl usb_state_set(3) at 0xE4D4 -> tick when no USB host / recv queue fails, then replay"
+body_off = 0x1900
+file = 0x1b00
+expect_bytes = "000000000000000000000000000000000000000000000000000000000000000000000000"
+write_bytes = "fd7bbea9f30b00f9b30d009073d23591e00313aa41068052ce4e00949bffff97fcffff17"
+note = "36 B independent 50 ms ticker thread loop"
 
 [[patch]]
 name = "mt6991_fastboot_logo_hook"
@@ -666,4 +657,3 @@ file = 0xb168
 expect_bytes = "15920094"
 write_bytes = "00008052"
 note = "fastboot app early bl ccci_init(NULL,0x63) -> mov w0,#0 (avoid duplicate modem 512MiB alloc)"
-
