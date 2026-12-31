@@ -15,10 +15,11 @@ from core.fbui_pro_parts.symbols import (
     API_LOG_HDR_PTR,
     API_RC_BASE,
     API_UI_STATE,
+    mov_imm,
 )
 
 
-def emit_menu_ui() -> str:
+def emit_menu_ui(policy_off: int = 0x7F0000, log_size_off: int = 0x18, log_start_off: int = 0x48, log_len_off: int = 0x4C) -> str:
     """Emit flash metadata loader, ABL screen/banner/dialog/log renderers, and flush_screen."""
     return f"""
 // ============================================================================
@@ -60,7 +61,7 @@ lfm_pol:
     cbz x0, lfm_ret
     mov x26, x0
     add x1, x25, #0x80
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_READ}]
     blr x9
@@ -1058,7 +1059,7 @@ cmp_crc:
     cbz x0, cmp_done
     mov x26, x0
     add x1, x25, #0x80
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_WRITE}]
     cbz x9, cmp_close
@@ -1145,9 +1146,9 @@ draw_debug_log:
 
     ldr w11, [x9, #0x10]
     tbz w11, #9, ddl_none
-    ldr w12, [x9, #0x18]
-    ldr w13, [x9, #0x48]
-    ldr w14, [x9, #0x4C]
+    ldr w12, [x9, #{log_size_off}]
+    ldr w13, [x9, #{log_start_off}]
+    ldr w14, [x9, #{log_len_off}]
     cbz w14, ddl_none
     add w15, w13, w14
     cmp w15, w12

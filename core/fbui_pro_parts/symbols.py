@@ -38,6 +38,7 @@ API_UI_STATE = 0x98   # 0 = manual slotrun; non-zero = 64 B BSS UI_STATE
 API_WDT_BASE = 0xA0   # TOPRGU base VA (platform-supplied via L1 API)
 API_MEMALIGN = 0xC0   # void *memalign(size_t align, size_t size)
 API_FB_FAIL = 0xC8    # void fastboot_fail(const char *reason)
+API_LOG = 0xD8       # MT6991 only: stock dprintf(fmt, ...) -> LK log_store/expdb
 
 
 class SymbolConfigError(ValueError):
@@ -80,11 +81,14 @@ class FbuiProSymbols:
     uefi_kernel_va: int
     uefi_dtb_pa: int
     uefi_dtb_va: int
+    vmm_free_region: int = 0
 
     def __post_init__(self) -> None:
         bad: list[str] = []
         for f in fields(self):
             val = getattr(self, f.name)
+            if f.name == "vmm_free_region" and val == 0:
+                continue
             if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
                 bad.append(f"{f.name}={val!r}")
         if bad:
@@ -99,7 +103,7 @@ class FbuiProSymbols:
 
     @classmethod
     def required_names(cls) -> tuple[str, ...]:
-        return tuple(f.name for f in fields(cls))
+        return tuple(f.name for f in fields(cls) if f.name != "vmm_free_region")
 
     @classmethod
     def from_mapping(cls, mapping: Mapping[str, int]) -> FbuiProSymbols:
@@ -121,6 +125,12 @@ class FbuiProSymbols:
                     f"Invalid value for fbui_pro symbol '{name}': {raw!r} (expected int)"
                 )
             kwargs[name] = raw
+        free_va = mapping.get("vmm_free_region", 0)
+        if free_va is None:
+            free_va = 0
+        if isinstance(free_va, bool) or not isinstance(free_va, int):
+            raise SymbolConfigError(f"Invalid value for fbui_pro symbol 'vmm_free_region': {free_va!r}")
+        kwargs["vmm_free_region"] = free_va
         return cls(**kwargs)
 
     @classmethod
@@ -205,6 +215,16 @@ def mov64(reg: str, val: int) -> str:
         if part:
             lines.append(f"movk {reg}, #{part}, lsl #{shift}")
     return "\n".join(lines)
+
+
+def mov_imm(reg: str, val: int) -> str:
+    """Compact movz/movk materialization for 32-bit offsets/constants."""
+    val &= 0xFFFFFFFFFFFFFFFF
+    if val <= 0xFFFF:
+        return f"movz {reg}, #{val}"
+    if (val & 0xFFFF) == 0 and val <= 0xFFFFFFFF:
+        return f"movz {reg}, #{(val >> 16) & 0xFFFF}, lsl #16"
+    return mov64(reg, val)
 
 
 def db_blob(label: str, raw: bytes) -> str:

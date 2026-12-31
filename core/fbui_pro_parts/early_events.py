@@ -17,10 +17,11 @@ from core.fbui_pro_parts.symbols import (
     API_BIO_WRITE,
     API_INFO,
     API_UI_STATE,
+    mov_imm,
 )
 
 
-def emit_early_events() -> str:
+def emit_early_events(policy_off: int = 0x7F0000) -> str:
     """Emit EVT_EARLY_INIT, EVT_BOOT_BANNER, BCB/ticket/CRC32/cache helpers, err_nogd, and epilogue."""
     return f"""
 // ============================================================================
@@ -251,7 +252,7 @@ issue_boot_ticket:
     mov x25, x0
 
     add x1, sp, #0x20                  // 32 B POLICY scratch
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_READ}]
     blr x9
@@ -276,7 +277,7 @@ issue_boot_ticket:
 
     mov x0, x25
     add x1, sp, #0x20
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_WRITE}]
     cbz x9, ibt_close

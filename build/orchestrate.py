@@ -179,11 +179,15 @@ def synthesize_v24_patches(
     has_v24 = any(p.get("name") in _V24_DYNAMIC_NAMES for p in patches)
     gen = None
     if has_v24:
+        from core.layout import layout_from_profile
         from core.v24_patches import emit_all_v24_profile_patches
+        layout = layout_from_profile(prof)
         gen = emit_all_v24_profile_patches(
             work_slot=work_slot,
             fallback_slot=fallback_slot,
             enable_write_guard=enable_write_guard,
+            policy_off=layout.policy_off,
+            slot_off=layout.slot_off,
         )
 
     out_patches: list[dict] = []
@@ -387,7 +391,13 @@ def symbol_map(prof: dict) -> dict:
         if "addr" not in s:
             continue
         v = int(s["addr"])
-        va = (alias + v) if s.get("kind") == "func" else (alias | (v & 0xFFFFFFFF))
+        kind = s.get("kind")
+        if kind == "func":
+            va = alias + v
+        elif kind == "imm":
+            va = v                      # absolute constant (MMIO VA / FID / PA): never OR alias
+        else:
+            va = alias | (v & 0xFFFFFFFF)
         low = va & 0xFFFFFFFF
         out[s["name"].upper()] = va
         out[s["name"].upper() + "_LO"] = low & 0xFFFF

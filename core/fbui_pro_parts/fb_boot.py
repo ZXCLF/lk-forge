@@ -12,8 +12,201 @@ from core.fbui_pro_parts.symbols import (
 )
 
 
-def emit_fb_boot(syms: FbuiProSymbols, work_slot: str) -> str:
+def emit_fb_boot(syms: FbuiProSymbols, work_slot: str, bdev_read_off: int = 0x68, bdev_read_block_off: int = 0x70, mblock_align: int = 0x1000, defer_stage_map: bool = False) -> str:
     """Emit EVT_FASTBOOT_LOGO, EVT_FASTBOOT_BOOT, RAM bdev, AVB hook, and EVT_ISSUE_TICKET."""
+    assert bdev_read_block_off == bdev_read_off + 8
+    if mblock_align == 0x10000:
+        mblock_align_asm = (
+            "    add x25, x25, #0x10000\n"
+            "    lsr x25, x25, #16\n"
+            "    lsl x25, x25, #16                  // round alloc_size up to 64 KiB\n"
+        )
+    elif mblock_align == 0x1000:
+        mblock_align_asm = ""
+    else:
+        raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
+
+    if defer_stage_map:
+        if not syms.vmm_free_region:
+            raise ValueError("defer_stage_map requires vmm_free_region symbol")
+        defer_free_asm = f"""
+    str x27, [x8, #0x18]               // stage_pa -> arena+0x118
+    str x25, [x8, #0x20]               // alloc_size -> arena+0x120
+    sub x9, x23, #0x1000               // raw_va
+    {mov64('x0', syms.kernel_aspace)}
+    mov x1, x9
+    {mov64('x9', syms.vmm_free_region)}
+    blr x9
+    cbnz w0, fb_keep_stage_map
+    add x8, x20, #0x200, lsl #12
+    add x8, x8, #0x100
+    str xzr, [x8, #0]                  // stage_va = 0: remap lazily in hooks
+fb_keep_stage_map:
+"""
+        ensure_helper = f"""
+// Lazily map the staged boot buffer when stage_va (arena+0x100) is zero.
+// Input: x0 = arena_ptr. Returns: x0 = stage_va or 0 on failure.
+fb_ensure_stage_va:
+    ldr x8, [x0, #0]
+    cbz x8, fb_ensure_map
+    mov x0, x8
+    ret
+fb_ensure_map:
+    stp x29, x30, [sp, #-0x30]!
+    stp x19, x20, [sp, #0x10]
+    mov x19, x0
+    ldr x9, [x19, #0x18]
+    ldr x10, [x19, #0x20]
+    cbz x9, fb_ensure_fail
+    cbz x10, fb_ensure_fail
+    str xzr, [sp, #0x20]
+    mov x20, x10
+    {mov64('x0', syms.kernel_aspace)}
+    adr x1, s_fb_mblock
+    mov x2, x20
+    add x3, sp, #0x20
+    mov w4, #12
+    mov x5, x9
+    mov w6, wzr
+    mov w7, wzr
+    {mov64('x9', syms.vmm_alloc_physical)}
+    blr x9
+    cbnz w0, fb_ensure_fail
+    ldr x8, [sp, #0x20]
+    cbz x8, fb_ensure_fail
+    add x8, x8, #0x1000
+    str x8, [x19, #0]
+    mov x0, x8
+    b fb_ensure_done
+fb_ensure_fail:
+    mov x0, xzr
+fb_ensure_done:
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x30
+    ret
+"""
+        ram_bdev_asm = """
+// RAM bdev reader (lazy stage mapping; preserves caller registers)
+ram_bdev_read:
+    stp x29, x30, [sp, #-0x30]!
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    adr x22, ram_bdev_read
+    and x22, x22, #~0x1FFFFF
+    add x22, x22, #0x200, lsl #12
+    add x22, x22, #0x100
+    mov x0, x22
+    bl fb_ensure_stage_va
+    cbz x0, ram_r_zero_all
+    mov x4, x0
+    ldr x5, [x22, #0x10]
+    mov x6, #0
+ram_r_loop:
+    cmp x6, x21
+    b.hs ram_r_done
+    add x7, x20, x6
+    cmp x7, x5
+    b.hs ram_r_zero
+    ldrb w8, [x4, x7]
+    b ram_r_store
+ram_r_zero:
+    mov w8, #0
+ram_r_store:
+    strb w8, [x19, x6]
+    add x6, x6, #1
+    b ram_r_loop
+ram_r_zero_all:
+    mov x6, #0
+ram_r_za_loop:
+    cmp x6, x21
+    b.hs ram_r_done
+    strb wzr, [x19, x6]
+    add x6, x6, #1
+    b ram_r_za_loop
+ram_r_done:
+    mov x0, x21
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x30
+    ret
+"""
+        ram_block_asm = """
+ram_bdev_read_block:
+    lsl x2, x2, #12
+    lsl x3, x3, #12
+    b ram_bdev_read
+"""
+        avb_pre_asm = """
+// AvbIOResult avb_get_preloaded_boot(ops=x0, part=x1, num_bytes=x2, out_ptr=x3, out_bytes=x4)
+// Lazily remaps the staged buffer before returning it to AVB.
+avb_get_preloaded_boot:
+    stp x29, x30, [sp, #-0x40]!
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    stp x23, x24, [sp, #0x30]
+    mov x19, x1
+    mov x22, x2
+    mov x20, x3
+    mov x21, x4
+    str xzr, [x20]
+    str xzr, [x21]
+    cbz x19, avb_pre_miss
+    ldrb w8, [x19, #0]
+    cmp w8, #0x62
+    b.ne avb_pre_miss
+    ldrb w8, [x19, #1]
+    cmp w8, #0x6F
+    b.ne avb_pre_miss
+    ldrb w8, [x19, #2]
+    cmp w8, #0x6F
+    b.ne avb_pre_miss
+    ldrb w8, [x19, #3]
+    cmp w8, #0x74
+    b.ne avb_pre_miss
+    ldrb w8, [x19, #4]
+    cbz w8, avb_pre_hit
+    cmp w8, #0x5F
+    b.ne avb_pre_miss
+    ldrb w8, [x19, #5]
+    cmp w8, #0x61
+    b.eq avb_pre_chk_nul
+    cmp w8, #0x62
+    b.ne avb_pre_miss
+avb_pre_chk_nul:
+    ldrb w8, [x19, #6]
+    cbnz w8, avb_pre_miss
+avb_pre_hit:
+    adr x23, avb_get_preloaded_boot
+    and x23, x23, #~0x1FFFFF
+    add x23, x23, #0x200, lsl #12
+    add x23, x23, #0x100
+    mov x0, x23
+    bl fb_ensure_stage_va
+    cbz x0, avb_pre_miss
+    mov x10, x0
+    ldr x11, [x23, #0x10]
+    cmp x22, x11
+    b.hi avb_pre_miss
+    str x10, [x20]
+    str x22, [x21]
+avb_pre_miss:
+    mov w0, #0
+    ldp x23, x24, [sp, #0x30]
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0x40
+    ret
+"""
+    else:
+        defer_free_asm = ""
+        ensure_helper = ""
+        ram_bdev_asm = '// RAM bdev reader (100% PIC: derives arena_base by masking PC down to 2 MiB boundary!)\nram_bdev_read:\n    adr x9, ram_bdev_read\n    and x9, x9, #~0x1FFFFF             // x9 = 2 MiB-aligned arena_base!\n    add x9, x9, #0x200, lsl #12\n    add x9, x9, #0x100\n    ldr x4, [x9, #0]                   // x4 = stage_va\n    ldr x5, [x9, #0x10]                // x5 = stage_size (includes zero tail + synthesized AVB0/AVBf)\n    mov x6, #0\nram_r_loop:\n    cmp x6, x3\n    b.hs ram_r_done\n    add x7, x2, x6\n    cmp x7, x5\n    b.hs ram_r_zero\n    ldrb w8, [x4, x7]\n    b ram_r_store\nram_r_zero:\n    mov w8, #0\nram_r_store:\n    strb w8, [x1, x6]\n    add x6, x6, #1\n    b ram_r_loop\nram_r_done:\n    mov x0, x3\n    ret\n\n'
+        ram_block_asm = 'ram_bdev_read_block:\n    lsl x2, x2, #12\n    lsl x3, x3, #12\n    b ram_bdev_read\n\n'
+        avb_pre_asm = '// AvbIOResult avb_get_preloaded_boot(ops=x0, part=x1, num_bytes=x2, out_ptr=x3, out_bytes=x4)\n// Matches exact "boot", "boot_a", or "boot_b"; returns *out_ptr=NULL for all other partitions.\navb_get_preloaded_boot:\n    str xzr, [x3]\n    str xzr, [x4]\n    cbz x1, avb_pre_miss\n    ldrb w8, [x1, #0]\n    cmp w8, #0x62                      // \'b\'\n    b.ne avb_pre_miss\n    ldrb w8, [x1, #1]\n    cmp w8, #0x6F                      // \'o\'\n    b.ne avb_pre_miss\n    ldrb w8, [x1, #2]\n    cmp w8, #0x6F                      // \'o\'\n    b.ne avb_pre_miss\n    ldrb w8, [x1, #3]\n    cmp w8, #0x74                      // \'t\'\n    b.ne avb_pre_miss\n    ldrb w8, [x1, #4]\n    cbz w8, avb_pre_hit                // exact "boot"\n    cmp w8, #0x5F                      // \'_\'\n    b.ne avb_pre_miss\n    ldrb w8, [x1, #5]\n    cmp w8, #0x61                      // \'a\'\n    b.eq avb_pre_chk_nul\n    cmp w8, #0x62                      // \'b\'\n    b.ne avb_pre_miss\navb_pre_chk_nul:\n    ldrb w8, [x1, #6]\n    cbnz w8, avb_pre_miss              // exact "boot_a" or "boot_b"\navb_pre_hit:\n    adr x9, avb_get_preloaded_boot\n    and x9, x9, #~0x1FFFFF             // x9 = 2 MiB-aligned arena_base\n    add x9, x9, #0x200, lsl #12\n    add x9, x9, #0x100\n    ldr x10, [x9, #0]                  // x10 = stage_va\n    ldr x11, [x9, #0x10]               // x11 = stage_cap\n    cbz x10, avb_pre_miss\n    cmp x2, x11\n    b.hi avb_pre_miss\n    str x10, [x3]\n    str x2, [x4]\navb_pre_miss:\n    mov w0, #0                         // AVB_IO_RESULT_OK\n    ret\n\n'
+
     return f"""
 finish_drawn:
     adr x0, s_pro_drawn
@@ -76,12 +269,13 @@ evt_fastboot_boot:
     csel x26, x8, x26, lo              // x26 = stage_size (96..128 MiB, 4 KiB aligned)
 
     // Reserve 1 extra 4 KiB header page before stage_va so [stage_va - 0x10] is
-    // mapped RW while keeping stage_va 4 KiB-aligned.
+    // mapped RW while keeping stage_va 4 KiB-aligned.  MT6991's mblock allocator
+    // rejects any size or alignment that is not a multiple of 64 KiB, so round
+    // the reservation up and request 64 KiB alignment.
     add x25, x26, #0x1000              // x25 = alloc_size = stage_size + 0x1000
-
-    // mblock_alloc(size=x25, align=0x1000, limit=-1, addr=0, mapping=0, name="fb_boot")
+{mblock_align_asm}    // mblock_alloc(size=x25, align=0x{mblock_align:X}, limit=-1, addr=0, mapping=0, name="fb_boot")
     mov x0, x25
-    mov x1, #0x1000
+    mov x1, #{mblock_align}
     mov x2, #-1
     mov x3, xzr
     mov w4, wzr
@@ -249,6 +443,7 @@ fb_avb_done:
     add x8, x8, #0x100
     stp x23, x22, [x8]
     str x26, [x8, #0x10]
+{defer_free_asm}
 
     adr x24, ram_bdev_read
     adr x25, ram_bdev_read_block
@@ -306,7 +501,7 @@ fb_boot_hook_part:
     ldr x8, [x19, #{API_BIO_OPEN}]
     blr x8
     cbz x0, fb_boot_hook_done
-    stp x24, x25, [x0, #0x68]
+    stp x24, x25, [x0, #{bdev_read_off}]
 fb_boot_hook_done:
     ldp x29, x30, [sp], #0x10
     ret
@@ -323,83 +518,7 @@ fb_boot_ret:
     add sp, sp, #0x340
     ret
 
-// RAM bdev reader (100% PIC: derives arena_base by masking PC down to 2 MiB boundary!)
-ram_bdev_read:
-    adr x9, ram_bdev_read
-    and x9, x9, #~0x1FFFFF             // x9 = 2 MiB-aligned arena_base!
-    add x9, x9, #0x200, lsl #12
-    add x9, x9, #0x100
-    ldr x4, [x9, #0]                   // x4 = stage_va
-    ldr x5, [x9, #0x10]                // x5 = stage_size (includes zero tail + synthesized AVB0/AVBf)
-    mov x6, #0
-ram_r_loop:
-    cmp x6, x3
-    b.hs ram_r_done
-    add x7, x2, x6
-    cmp x7, x5
-    b.hs ram_r_zero
-    ldrb w8, [x4, x7]
-    b ram_r_store
-ram_r_zero:
-    mov w8, #0
-ram_r_store:
-    strb w8, [x1, x6]
-    add x6, x6, #1
-    b ram_r_loop
-ram_r_done:
-    mov x0, x3
-    ret
-
-ram_bdev_read_block:
-    lsl x2, x2, #12
-    lsl x3, x3, #12
-    b ram_bdev_read
-
-// AvbIOResult avb_get_preloaded_boot(ops=x0, part=x1, num_bytes=x2, out_ptr=x3, out_bytes=x4)
-// Matches exact "boot", "boot_a", or "boot_b"; returns *out_ptr=NULL for all other partitions.
-avb_get_preloaded_boot:
-    str xzr, [x3]
-    str xzr, [x4]
-    cbz x1, avb_pre_miss
-    ldrb w8, [x1, #0]
-    cmp w8, #0x62                      // 'b'
-    b.ne avb_pre_miss
-    ldrb w8, [x1, #1]
-    cmp w8, #0x6F                      // 'o'
-    b.ne avb_pre_miss
-    ldrb w8, [x1, #2]
-    cmp w8, #0x6F                      // 'o'
-    b.ne avb_pre_miss
-    ldrb w8, [x1, #3]
-    cmp w8, #0x74                      // 't'
-    b.ne avb_pre_miss
-    ldrb w8, [x1, #4]
-    cbz w8, avb_pre_hit                // exact "boot"
-    cmp w8, #0x5F                      // '_'
-    b.ne avb_pre_miss
-    ldrb w8, [x1, #5]
-    cmp w8, #0x61                      // 'a'
-    b.eq avb_pre_chk_nul
-    cmp w8, #0x62                      // 'b'
-    b.ne avb_pre_miss
-avb_pre_chk_nul:
-    ldrb w8, [x1, #6]
-    cbnz w8, avb_pre_miss              // exact "boot_a" or "boot_b"
-avb_pre_hit:
-    adr x9, avb_get_preloaded_boot
-    and x9, x9, #~0x1FFFFF             // x9 = 2 MiB-aligned arena_base
-    add x9, x9, #0x200, lsl #12
-    add x9, x9, #0x100
-    ldr x10, [x9, #0]                  // x10 = stage_va
-    ldr x11, [x9, #0x10]               // x11 = stage_cap
-    cbz x10, avb_pre_miss
-    cmp x2, x11
-    b.hi avb_pre_miss
-    str x10, [x3]
-    str x2, [x4]
-avb_pre_miss:
-    mov w0, #0                         // AVB_IO_RESULT_OK
-    ret
+{ensure_helper}{ram_bdev_asm}{ram_block_asm}{avb_pre_asm}
 
 s_fb_boot_a:     .asciz "boot_a"
 s_fb_boot_b:     .asciz "boot_b"

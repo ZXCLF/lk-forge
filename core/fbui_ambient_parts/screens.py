@@ -61,7 +61,7 @@ from core.fbui_pro_parts.symbols import (
 )
 
 
-def emit_ambient_screens() -> str:
+def emit_ambient_screens(log_start_off: int = 0x48, log_len_off: int = 0x4C) -> str:
     """Emit all Ambient v9.2 screen drawing routines + amb_cfg_items table."""
     return f"""
 // ============================================================================
@@ -697,8 +697,8 @@ amb_draw_debug_console:
     cbz x8, addc_ret
     ldr x10, [x8]
     cbz x10, addc_ret
-    ldr w11, [x9, #0x48]               // start offset
-    ldr w12, [x9, #0x4C]               // length
+    ldr w11, [x9, #{log_start_off}]     // start offset
+    ldr w12, [x9, #{log_len_off}]       // length
     cbz w12, addc_ret
     add x20, x10, w11, uxtw            // cursor
     add x13, x20, w12, uxtw            // end

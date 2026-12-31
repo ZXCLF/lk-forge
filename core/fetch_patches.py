@@ -57,17 +57,7 @@ def _enc_bl(src_bin: int, dst_bin: int) -> bytes:
     return struct.pack("<I", 0x94000000 | imm26)
 
 
-def build_strict_hex_parser() -> bytes:
-    """Assemble position-independent AArch64 strict `^0x[0-9a-fA-F]{1,16}$` hex parser.
-
-    Register ABI (identical to rev35b `bin@0x04DC`):
-      In:  x19 = pointer to token (terminated by `:` or `\\0`)
-      Out: x8  = parsed 64-bit unsigned value (undefined when w12 == 0)
-           w12 = parsed hex digit count (`0` => invalid; caller rejects via `cbz w12, FAIL`)
-           x19 = pointer to first unconsumed byte (caller verifies `:` or `\\0`)
-      Clobbers: w9, w10, w11 (no stack, no memory writes, strictly PIC).
-    """
-    src = """
+STRICT_HEX_PARSER_SRC = """
         mov x8, xzr
         mov w12, wzr
         ldrb w9, [x19]
@@ -99,8 +89,21 @@ def build_strict_hex_parser() -> bytes:
         mov w12, wzr
     ret_now:
         ret
+"""
+
+
+def strict_hex_parser_src() -> str:
+    """Return the strict parser assembly source for embedding in larger caves."""
+    return STRICT_HEX_PARSER_SRC
+
+
+def build_strict_hex_parser() -> bytes:
+    """Assemble position-independent AArch64 strict `^0x[0-9a-fA-F]{1,16}$` hex parser.
+
+    Register ABI: x19 = pointer to token, x8 = parsed value, w12 = digit count,
+    x19 advanced to first unconsumed byte; clobbers w9..w11; no stack or writes.
     """
-    blob = _asm(src)
+    blob = _asm(STRICT_HEX_PARSER_SRC)
     assert len(blob) % 4 == 0
     return blob
 

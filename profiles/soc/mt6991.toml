@@ -1,0 +1,117 @@
+# profiles/soc/mt6991.toml -- MediaTek MT6991 (Dimensity 9400) SoC-level shared constants.
+#
+# SKELETON ONLY (porting prep). Every platform immediate below intentionally has NO addr
+# (`UNKNOWN`, fail-closed) until it is verified against THIS device's stock LK in IDA/Ghidra.
+# Do NOT copy mt6896 values: page attrs, watchdog VA, ATF SiP FID, EFI mailbox and DRAM
+# layout are SoC/ATF dependent.
+#
+# Verified facts for OnePlus Ace 5 Ultra stock lk (SHA-256 808d7311...):
+#   - ARM64 LK2 container, container end 0xA3AA80, lk payload file@0x200 size 0x1B6E88
+#   - 16 MiB lk_a/lk_b partition (work slot lk_a, fallback lk_b)
+#   - default slot layout 0x700000/0x7F0000 COLLIDES with lk_dtbo -> must be relocated
+#     after container end (candidate: SLTX 0xB00000 / assets 0xB20000 / POLICY 0xBF0000).
+
+schema_version = 2
+
+[soc]
+name       = "MT6991"
+family     = "MediaTek Dimensity"
+arch       = "arm64"
+page_size  = 0x1000
+block_size = 0x200000
+
+[image]
+# Verified from stock fastboot handler table pointers (e.g. [0x1B6BD8] = 0xFFFF00009070B890).
+# NOTE: profile globals below use low32 = 0x90700000 + bin_offset.
+alias_base   = 0xFFFF000090700000
+# Must be >= container end (0xA3AA80) and <= real partition end (16 MiB = 0x1000000).
+append_limit = 0xFE0000
+
+[arena]
+carrier = "lk_subimage:mods"
+# TODO(MT6991): verify runtime arena VA/size against the stock LK memory map.
+# Candidate = alias + 0x600000 (same offset convention as MT6896); NOT yet verified.
+ram_va  = 0xFFFF000090A00000
+size    = 0x400000
+block   = 0x200000
+align   = 8
+
+[module]
+magic = "STG1RUN"
+fixed = true
+
+# ---- SoC-level platform immediates (UNKNOWN until verified on MT6991) ----
+[[sym]]
+name = "pg_attr_nc"
+kind = "imm"
+sig  = "TODO(MT6991): normal non-cacheable page attr (verify from stock page tables)"
+auto = false
+
+[[sym]]
+name = "pg_attr_ro_x"
+kind = "imm"
+sig  = "TODO(MT6991): RO+X page attr (verify from stock page tables)"
+auto = false
+
+[[sym]]
+name = "wdt_base"
+addr = 0xFFFF00001C010000
+kind = "imm"
+sig  = "manual verified: TOPRGU base VA 0xFFFF00001C010000 (0x1c010000 PHY, movz/movk in wdt driver)"
+auto = false
+
+[[sym]]
+name = "efi_mailbox_va"
+addr = 0xFFFF00008F000000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): 64B EFI handoff mailbox VA; verify RAM map"
+auto = false
+
+[[sym]]
+name = "smc_boot_fid"
+addr = 0xC2000115
+kind = "imm"
+sig  = "manual verified: mov w1,#0x115; movk 0xc200 in boot_linux_fdt boot jump"
+auto = false
+
+[[sym]]
+name = "uefi_kernel_pa"
+addr = 0x40000000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): UEFI kernel load PA; verify DRAM map"
+auto = false
+
+[[sym]]
+name = "uefi_kernel_va"
+addr = 0xFFFF000040000000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): UEFI kernel load VA; verify"
+auto = false
+
+[[sym]]
+name = "uefi_dtb_pa"
+addr = 0x47C80000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): UEFI DTB load PA; verify"
+auto = false
+
+[[sym]]
+name = "uefi_dtb_va"
+addr = 0xFFFF000047C80000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): UEFI DTB load VA; verify"
+auto = false
+
+[[sym]]
+name = "fb_boot_stage_min"
+addr = 0x6000000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): RAM fastboot-boot staging min; verify"
+auto = false
+
+[[sym]]
+name = "fb_boot_stage_max"
+addr = 0x8000000
+kind = "imm"
+sig  = "PORTING DEFAULT (MT6896 reference): RAM fastboot-boot staging max; verify"
+auto = false

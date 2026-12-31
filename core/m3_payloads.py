@@ -16,6 +16,8 @@ Generates:
 """
 from __future__ import annotations
 
+from core.fbstride import stride_bytes_asm
+
 import struct
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -1242,12 +1244,14 @@ def build_fbui_min_module(
     corner_tr: str = "TR",
     corner_bl: str = "BL",
     corner_br: str = "BR",
+    stride_align_px: int = 32,
 ) -> bytes:
     """Build a minimal, zero-hardcoded-address PIC framebuffer status screen module.
 
     Draws on multiple distinct positions (4 corners + top banner + center status)
     with dark navy background and bright text, then calls mt_disp_update(0,0,W,H).
     """
+    stride_src = stride_bytes_asm(stride_align_px)
     font_blob = b"".join(bytes(_FONT_5X7[ch]) for ch in _FONT_ORDER)
     # Build data blob: 6 text strings (0xFF terminated) + font_blob
     texts = [
@@ -1303,10 +1307,7 @@ def build_fbui_min_module(
     cmp w23, w8
     b.hi err_nogd
 
-    // stride_bytes = ((W + 31) & ~31) * 4  (x24)
-    add w8, w22, #31
-    and w8, w8, #0xFFFFFFE0
-    lsl x24, x8, #2
+    {stride_src}
 
     // 1) Fill full screen with dark navy 0xFF101828 (BGRA/ARGB little-endian 0xFF101828)
     mov w0, #0
@@ -1592,6 +1593,7 @@ ABL_DEFAULT_LINES: list[tuple[int, int, int, int, str]] = [
 def build_fbui_abl_module(
     lines: list[tuple[int, int, int, int, str]] | None = None,
     rule_color: int = 0xFF00FF00,
+    stride_align_px: int = 32,
 ) -> bytes:
     """Build classic Android ABL Fastboot START-style PIC slot module (data-table driven)."""
     items = lines if lines is not None else ABL_DEFAULT_LINES
@@ -1623,6 +1625,7 @@ def build_fbui_abl_module(
     rc_lo = rule_color & 0xFFFF
     rc_hi = (rule_color >> 16) & 0xFFFF
 
+    stride_src = stride_bytes_asm(stride_align_px)
     src = f"""
     stp x29, x30, [sp, #-0x60]!
     mov x29, sp
@@ -1657,9 +1660,7 @@ def build_fbui_abl_module(
     cmp w23, w8
     b.hi err_nogd
 
-    add w8, w22, #31
-    and w8, w8, #0xFFFFFFE0
-    lsl x24, x8, #2                    // stride_bytes
+    {stride_src}
 
     // 1) Pure black ABL background (0xFF000000)
     mov w0, #0

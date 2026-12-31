@@ -42,6 +42,7 @@ from core.fbui_pro_parts import (
     API_GD_PTR,
     API_INFO,
     API_KEY_PRESSED,
+    API_LOG,
     API_LOG_BUF_PTR,
     API_LOG_HDR_PTR,
     API_MEMALIGN,
@@ -73,6 +74,8 @@ from core.fbui_pro_parts import (
     mov64 as _mov64,
     resolve_fbui_symbols,
 )
+from core.bdevmap import BDEV_LAYOUT_Z8, BdevHookLayout, validate_bdev_hook_layout
+from core.logmap import LOG_LAYOUT_Z8, LogHeaderLayout, validate_log_header_layout
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 
 _KS = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
@@ -101,6 +104,13 @@ def build_fbui_pro_module(
     force_demo_dialog: bool = False,
     work_slot: str = DEFAULT_WORK_SLOT,
     symbols: FbuiProSymbols | Mapping[str, int] | None = None,
+    policy_off: int = 0x7F0000,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
+    log_layout: LogHeaderLayout | None = None,
+    bdev_layout: BdevHookLayout | None = None,
+    mblock_align: int = 0x1000,
+    defer_stage_map: bool = False,
 ) -> bytes:
     """Assemble the full PIC 8x16 ABL fbui + first-screen logo overlay + ticket handler.
 
@@ -121,6 +131,12 @@ def build_fbui_pro_module(
     """
     work_slot = normalize_slot(work_slot)
     syms = resolve_fbui_symbols(symbols)
+    log_layout = validate_log_header_layout(log_layout or LOG_LAYOUT_Z8)
+    bdev_layout = validate_bdev_hook_layout(bdev_layout or BDEV_LAYOUT_Z8)
+    if mblock_align not in (0x1000, 0x10000):
+        raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
+    if not isinstance(defer_stage_map, bool):
+        raise ValueError(f"invalid defer_stage_map: {defer_stage_map!r}")
 
     # Stack frame layout (0x340 bytes):
     #   +0x00..+0x5F  saved x29..x30, x19..x28
@@ -146,11 +162,13 @@ def build_fbui_pro_module(
                 interactive_ms=interactive_ms,
                 hard_cap_ms=hard_cap_ms,
                 force_demo_dialog=force_demo_dialog,
+                stride_align_px=stride_align_px,
+                key_scheme=key_scheme,
             ),
             emit_uefi_launch(syms),
-            emit_fb_boot(syms, work_slot),
-            emit_early_events(),
-            emit_menu_ui(),
+            emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),
+            emit_early_events(policy_off=policy_off),
+            emit_menu_ui(policy_off=policy_off, log_size_off=log_layout.size_off, log_start_off=log_layout.start_off, log_len_off=log_layout.len_off),
             emit_gfx_primitives(),
             emit_rodata(work_slot),
         )
@@ -174,6 +192,7 @@ __all__ = [
     "API_GD_PTR",
     "API_INFO",
     "API_KEY_PRESSED",
+    "API_LOG",
     "API_LOG_BUF_PTR",
     "API_LOG_HDR_PTR",
     "API_MEMALIGN",

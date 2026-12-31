@@ -34,7 +34,7 @@ DEFAULT_DEVICE_MODEL = "LK Device"
 DEFAULT_DEVICE_SOC = "ARM64 SoC"
 
 
-def validate_ambient_asset_off(asset_off: int) -> int:
+def validate_ambient_asset_off(asset_off: int, *, slot_off: int = 0x700000, policy_off: int = 0x7F0000) -> int:
     """Validate parameterized work_slot offset for the external AMBA v2 asset pack."""
     if isinstance(asset_off, bool) or not isinstance(asset_off, int):
         raise ValueError(f"asset_off must be an int, got {asset_off!r}")
@@ -42,10 +42,10 @@ def validate_ambient_asset_off(asset_off: int) -> int:
         raise ValueError(f"asset_off must be >= 0x10000 and 4 KiB-aligned, got 0x{asset_off:X}")
     end = asset_off + AMBIENT_ASSET_MAX_LEN
     # Never overlap SLTX [0x700000, 0x720000) or POLICY [0x7F0000, 0x7F1000)
-    if asset_off < 0x720000 and end > 0x700000:
-        raise ValueError(f"asset_off 0x{asset_off:X} overlaps SLTX region [0x700000, 0x720000)")
-    if asset_off < 0x7F1000 and end > 0x7F0000:
-        raise ValueError(f"asset_off 0x{asset_off:X} overlaps POLICY page [0x7F0000, 0x7F1000)")
+    if asset_off < slot_off + 0x10000 and end > slot_off:
+        raise ValueError(f"asset_off 0x{asset_off:X} overlaps SLTX region [0x{slot_off:X}, 0x{slot_off + 0x10000:X})")
+    if asset_off < policy_off + 0x1000 and end > policy_off:
+        raise ValueError(f"asset_off 0x{asset_off:X} overlaps POLICY page [0x{policy_off:X}, 0x{policy_off + 0x1000:X})")
     return asset_off
 
 

@@ -50,6 +50,8 @@ from core.fbui_pro_parts import (
     emit_uefi_launch,
     resolve_fbui_symbols,
 )
+from core.bdevmap import BDEV_LAYOUT_Z8, BdevHookLayout, validate_bdev_hook_layout
+from core.logmap import LOG_LAYOUT_Z8, LogHeaderLayout, validate_log_header_layout
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 from core.slotfmt import SLTX_MAX_BODY
 
@@ -67,11 +69,24 @@ def build_fbui_ambient_module(
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
+    policy_off: int = 0x7F0000,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
+    log_layout: LogHeaderLayout | None = None,
+    bdev_layout: BdevHookLayout | None = None,
+    mblock_align: int = 0x1000,
+    defer_stage_map: bool = False,
 ) -> bytes:
     """Assemble the unified Ambient + Classic fallback PIC ARM64 SLTX module."""
     work_slot = normalize_slot(work_slot)
-    asset_off = validate_ambient_asset_off(asset_off)
+    asset_off = validate_ambient_asset_off(asset_off, policy_off=policy_off)
     syms = resolve_fbui_symbols(symbols)
+    log_layout = validate_log_header_layout(log_layout or LOG_LAYOUT_Z8)
+    bdev_layout = validate_bdev_hook_layout(bdev_layout or BDEV_LAYOUT_Z8)
+    if mblock_align not in (0x1000, 0x10000):
+        raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
+    if not isinstance(defer_stage_map, bool):
+        raise ValueError(f"invalid defer_stage_map: {defer_stage_map!r}")
     rodata_asm = emit_ambient_rodata(
         work_slot,
         device_model=device_model,
@@ -87,12 +102,15 @@ def build_fbui_ambient_module(
                 initial_sel=initial_sel,
                 memalign_va=syms.memalign,
                 asset_off=asset_off,
+                policy_off=policy_off,
+                stride_align_px=stride_align_px,
+                key_scheme=key_scheme,
             ),
             emit_uefi_launch(syms),
-            emit_fb_boot(syms, work_slot),
-            emit_ambient_screens(),
+            emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),
+            emit_ambient_screens(log_start_off=log_layout.start_off, log_len_off=log_layout.len_off),
             emit_ambient_gfx(),
-            emit_menu_ui(),
+            emit_menu_ui(policy_off=policy_off),
             emit_gfx_primitives(),
             rodata_asm,
         )

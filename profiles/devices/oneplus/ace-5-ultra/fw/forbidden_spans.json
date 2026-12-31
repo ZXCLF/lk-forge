@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "device": "oneplus/ace-5-ultra",
+  "baseline_sha256": "808d7311c0c6e3b4b9174c90ad255d42dd309ebae0062096863de5a9b9d7eb8c",
+  "coordinate": "file offsets in the MTK container; lk-part bin offset = file - 0x200; bl2_ext relative offset recorded separately",
+  "note": "Spans modified by lk-universal-patch.py. Freeze order: universal patch first, Forge second. Forge hooks/caves/patches must not overlap any span below. The bl2_ext span is untouched by Forge (Forge only patches the lk payload).",
+  "spans": [
+    {
+      "name": "lock_state_check",
+      "part": "lk",
+      "file_off": "0x127B4",
+      "bin_off": "0x125B4",
+      "length": 4,
+      "op": "bl;cmp w0,#3;b.hi -> mov w0,#0"
+    },
+    {
+      "name": "global_state_read",
+      "part": "lk",
+      "file_off": "0x61E40",
+      "bin_off": "0x61C40",
+      "length": 4,
+      "op": "ldr global;cmp wN,#3;b.hi -> mov wN,#0"
+    },
+    {
+      "name": "orange_skip",
+      "part": "lk",
+      "file_off": "0x61EB4",
+      "bin_off": "0x61CB4",
+      "length": 4,
+      "op": "orange(2) branch -> unconditional skip"
+    },
+    {
+      "name": "rpmb_state_read",
+      "part": "lk",
+      "file_off": "0x64218",
+      "bin_off": "0x64018",
+      "length": 8,
+      "op": "rpmb/state read function -> return 0"
+    },
+    {
+      "name": "csel_force",
+      "part": "lk",
+      "file_off": "0x71FE8",
+      "bin_off": "0x71DE8",
+      "length": 4,
+      "op": "csel xD,xA,xB,eq -> mov xD,xA"
+    },
+    {
+      "name": "state_write_stub",
+      "part": "lk",
+      "file_off": "0xD0824",
+      "bin_off": "0xD0624",
+      "length": 16,
+      "op": "lock state write-back -> mov w8,#1; str [x0]; mov w0,#0; ret"
+    },
+    {
+      "name": "ufs_swp_gate_1",
+      "part": "lk",
+      "file_off": "0xD8CF4",
+      "bin_off": "0xD8AF4",
+      "length": 4,
+      "op": "ldr wN,[sp,#..];cbz -> mov wN,#1"
+    },
+    {
+      "name": "ufs_swp_gate_2",
+      "part": "lk",
+      "file_off": "0xD8D54",
+      "bin_off": "0xD8B54",
+      "length": 12,
+      "op": "ldr/cbz -> mov wN,#1; ioctl arg ldr w2 -> mov w2,#0"
+    },
+    {
+      "name": "bl2_security_check",
+      "part": "bl2_ext",
+      "file_off": "0x2262D8",
+      "bl2_off": "0x6E188",
+      "length": 8,
+      "op": "security query function -> return 0"
+    }
+  ]
+}

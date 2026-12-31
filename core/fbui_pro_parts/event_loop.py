@@ -3,6 +3,8 @@
 """core/fbui_pro_parts/event_loop.py -- Entry dispatcher, resident/manual key loops, mode execution."""
 from __future__ import annotations
 
+from core.fbstride import stride_bytes_asm
+from core.keymap import KEY_SCHEME_MT6991, validate_key_scheme
 from core.fbui_pro_parts.symbols import (
     API_CUR_TIME,
     API_FBBASE_PTR,
@@ -21,6 +23,8 @@ def emit_entry_and_event_loop(
     interactive_ms: int,
     hard_cap_ms: int,
     force_demo_dialog: bool,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
 ) -> str:
     """Emit module prologue, event dispatch, resident tick, manual key loop, and action executor."""
     demo_dlg_code = """
@@ -32,6 +36,34 @@ def emit_entry_and_event_loop(
     bl flush_screen
     """ if force_demo_dialog else ""
 
+    stride_src = stride_bytes_asm(stride_align_px)
+    key_scheme = validate_key_scheme(key_scheme)
+    if key_scheme == KEY_SCHEME_MT6991:
+        key_poll_src = f"""    ldr x9, [x19, #{API_KEY_PRESSED}]
+    cbz x9, res_chk_pwr
+    mov w0, #6
+    blr x9
+    and w26, w0, #1                    // MT6991 Vol-Up = key_pressed(6)
+    ldr x9, [x19, #0xD0]               // L1 API: vol_down_key_check (MT6991 GPIO EINT)
+    cbz x9, res_vdn_none
+    blr x9
+    and w27, w0, #1                    // cur_vdn
+    b res_vdn_done
+res_vdn_none:
+    mov w27, wzr
+res_vdn_done:
+"""
+    else:
+        key_poll_src = f"""    ldr x9, [x19, #{API_KEY_PRESSED}]
+    cbz x9, res_chk_pwr
+    mov w0, #1
+    blr x9
+    and w26, w0, #1                    // cur_vup
+    ldr x9, [x19, #{API_KEY_PRESSED}]
+    mov w0, #6
+    blr x9
+    and w27, w0, #1                    // cur_vdn
+"""
     inter_lo = interactive_ms & 0xFFFF
     inter_hi = (interactive_ms >> 16) & 0xFFFF
     hard_lo = hard_cap_ms & 0xFFFF
@@ -81,9 +113,7 @@ def emit_entry_and_event_loop(
     cmp w23, w8
     b.hi err_nogd
 
-    add w8, w22, #31
-    and w8, w8, #0xFFFFFFE0
-    lsl x24, x8, #2                    // x24 = true 32px-aligned stride_bytes (4352 B!)
+    {stride_src}
 
     cmp w3, #1                         // EVT_EARLY_INIT (t~575ms right after drv_video_init)
     b.eq evt_early_init
@@ -164,17 +194,8 @@ resident_tick:
 res_no_dl:
     bl cache_restore_meta
 
-    // Poll both Vol-Up (1) and Vol-Down (6) for clean dual-key force-back & edge detect
-    ldr x9, [x19, #{API_KEY_PRESSED}]
-    cbz x9, res_chk_pwr
-    mov w0, #1
-    blr x9
-    and w26, w0, #1                    // cur_vup
-    ldr x9, [x19, #{API_KEY_PRESSED}]
-    mov w0, #6
-    blr x9
-    and w27, w0, #1                    // cur_vdn
-
+    // Poll Vol-Up / Vol-Down (scheme-dependent)
+    {key_poll_src}
     ldr w8, [sp, #0x1F0]               // prev_vup
     ldr w9, [sp, #0x1F4]               // prev_vdn
     str w26, [sp, #0x1F0]

@@ -878,7 +878,10 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
         ("stock_base", stock_path, stock_path.stat().st_size, stock_img.sha256),
         ("mirror_img", mirror_out, mirror_out.stat().st_size, sha256_file(mirror_out)),
     ]
-    amba_off_display = 0x720000
+    from core.layout import layout_from_profile
+
+    layout = layout_from_profile(prof)
+    amba_off_display = layout.asset_off
     _out("\n[4/5] Build SLTX slot modules (Ambient + AMBA v2 + Classic fbui_pro)")
     if args.skip_slots:
         _out("  [SKIP] --skip-slots specified")
@@ -893,12 +896,23 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             )
             from core.fbui_pro import build_fbui_pro_module
             from core.fbui_pro_parts.symbols import FbuiProSymbols, SymbolConfigError
+            from core.layout import layout_from_profile
+            from core.fbstride import stride_align_from_profile
+            from core.keymap import key_scheme_from_profile
+            from core.logmap import log_layout_from_profile
+            from core.bdevmap import bdev_layout_from_profile
+            from core.fastbootcfg import fastboot_stage_layout_from_profile
 
             syms = FbuiProSymbols.from_profile(prof_path)
+            stride_align = stride_align_from_profile(prof)
+            key_scheme = key_scheme_from_profile(prof)
+            log_layout = log_layout_from_profile(prof)
+            bdev_layout = bdev_layout_from_profile(prof)
+            fb_stage = fastboot_stage_layout_from_profile(prof)
             dev_info = load_device_info_from_profile(prof_path)
             dev_model = str(dev_info["model"])
             dev_soc = str(dev_info["soc"])
-            amba_off_display = int(dev_info["ambient_asset_off"])
+            amba_off_display = layout.asset_off
 
             amb_body = build_fbui_ambient_module(
                 work_slot=work_slot,
@@ -906,6 +920,13 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
                 device_model=dev_model,
                 device_soc=dev_soc,
                 asset_off=amba_off_display,
+                policy_off=layout.policy_off,
+                stride_align_px=stride_align,
+                key_scheme=key_scheme,
+                log_layout=log_layout,
+                bdev_layout=bdev_layout,
+                mblock_align=fb_stage.mblock_align,
+                defer_stage_map=fb_stage.defer_stage_map,
             )
             amb_pkg = pack_slot_module(amb_body)
             v_amb = verify_slot_package(amb_pkg)
@@ -922,7 +943,7 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
             amba_path.write_bytes(amba_blob)
             artifacts.append(("slot_amba_v2", amba_path, len(amba_blob), _sha256_bytes(amba_blob)))
 
-            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms)
+            pro_body = build_fbui_pro_module(work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map)
             pro_pkg = pack_slot_module(pro_body)
             v_pro = verify_slot_package(pro_pkg)
             if not v_pro["valid"]:
@@ -992,7 +1013,7 @@ def cmd_build_verify(args: argparse.Namespace) -> int:
         f"install-fbui --style ambient --wait-ms 15000"
     )
     _out(
-        f'  #    (Classic fallback: --style pro; slot offset=0x{SLTX_DEFAULT_OFF:X}, '
+        f'  #    (Classic fallback: --style pro; slot offset=0x{layout.slot_off:X}, '
         f"AMBA offset=0x{amba_off_display:X})"
     )
     _out("")

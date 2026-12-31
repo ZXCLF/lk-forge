@@ -39,13 +39,14 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from core.policy import CAP_WRITE_GUARD
+from core.slotfmt import SLTX_DEFAULT_OFF
 from core.slot_policy import (
     DEFAULT_FALLBACK_SLOT,
     DEFAULT_WORK_SLOT,
     load_slot_policy,
     normalize_slot,
 )
-from core.v23_patches import _enc_bl
+from core.v23_patches import _enc_bl, mov64_asm
 
 ALIAS = 0xFFFF000080000000
 _KS = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
@@ -162,6 +163,7 @@ def build_write_guard(
     work_slot: str = DEFAULT_WORK_SLOT,
     fallback_slot: str = DEFAULT_FALLBACK_SLOT,
     crc32_bin: int = BIN_CRC32_FN,
+    policy_off: int = 0x7F0000,
 ) -> tuple[bytes, bytes]:
     """Assemble Block 3A POLICY-aware & [slot_policy]-aware fastboot write guard.
 
@@ -189,7 +191,7 @@ def build_write_guard(
     cbz x0, grp_fail
     mov x19, x0
     add x1, sp, #0x20
-    movz x2, #0x7f, lsl #16
+    {mov64_asm('x2', policy_off)}
     mov x3, #32
     bl #{BIN_BIO_READ}
     str x0, [sp, #0x10]
@@ -304,6 +306,24 @@ s_g_msg:
 def build_boot_slot_ui(
     crc32_bin: int = BIN_CRC32_FN,
     work_slot: str = DEFAULT_WORK_SLOT,
+    *,
+    policy_off: int = 0x7F0000,
+    slot_off: int = SLTX_DEFAULT_OFF,
+    alias: int = ALIAS,
+    cave_bin: int = BIN_CAVE,
+    api_tbl_bin: int = BIN_API_TBL,
+    vinit_orig: int = BIN_VINIT_ORIG,
+    logo_orig: int = BIN_LOGO_ORIG,
+    tick_orig: int = BIN_TICK_ORIG,
+    bio_open: int = BIN_BIO_OPEN,
+    bio_read: int = BIN_BIO_READ,
+    bio_close: int = BIN_BIO_CLOSE,
+    memalign_bin: int = BIN_MEMALIGN,
+    key_pressed: int = BIN_KEY_PRESSED,
+    ui_state: int = VA_UI_STATE,
+    pwr_seq: int = VA_PWR_SEQ,
+    page_walk: bool = False,
+    max_len: int = CAVE_MAX,
 ) -> tuple[bytes, int, int]:
     """Assemble universal 3-entry boot_slot_loader at bin@0x00C90 (<=880 B).
 
@@ -323,139 +343,62 @@ def build_boot_slot_ui(
       +0x38 u64 dputc_cb      (slot-registered live dprintf hook; 0=off/locked)
     """
     work_slot = normalize_slot(work_slot)
-    src = f"""
-    b early_boot_entry                 // +0x00 (bin@0x00C90, hooks 0x02608 drv_video_init)
-    b boot_logo_entry                  // +0x04 (bin@0x00C94, hooks 0x07B48 mt_disp_show_fastboot_logo)
-    b ui_tick_entry                    // +0x08 (bin@0x00C98, hooks 0x07E4C selectkeydetect sleep)
-
-// ---- Entry 0: early_boot_entry (replaces bl 0x3D8FC at bin@0x02608) ----
-// Stack frame (0x80 B):
-//   +0x00..0x3F saved regs (x29,x30,x19..x25)
-//   +0x40..0x5F 32 B scratch (POLICY / SLTX header)
-//   +0x60       bio_read return count (safe across bl bio_close!)
-//   +0x68       saved drv_video_init() return value
-early_boot_entry:
-    stp x29, x30, [sp, #-0x80]!
-    stp x19, x20, [sp, #0x10]
-    stp x21, x22, [sp, #0x20]
-    stp x23, x24, [sp, #0x30]
-
-    // 1) Replay stock drv_video_init() and preserve its return value
-    bl #{ALIAS + BIN_VINIT_ORIG}
-    str x0, [sp, #0x68]
-
-    // 2) Clear entire 64 B UI_STATE
-    adrp x19, #{VA_UI_STATE & ~0xFFF}
-    add  x19, x19, #{VA_UI_STATE & 0xFFF}
-    stp xzr, xzr, [x19, #0x00]
-    stp xzr, xzr, [x19, #0x10]
-    stp xzr, xzr, [x19, #0x20]
-    stp xzr, xzr, [x19, #0x30]
-
-    // 3) Open the declared work slot once for both POLICY and SLTX
-    adr  x0, s_lkb
-    bl #{ALIAS + BIN_BIO_OPEN}
-    cbz  x0, early_disable
-    mov  x21, x0
-
-    // 4) Read & verify POLICY @ work_slot:0x7F0000
-    add  x1, sp, #0x40
-    movz x2, #0x7F, lsl #16
-    mov  x3, #32
-    bl #{ALIAS + BIN_BIO_READ}
-    cmp  x0, #32
-    b.ne close_disable
-    ldr  w8, [sp, #0x40]
-    movz w9, #0x4C50
-    movk w9, #0x5943, lsl #16
-    cmp  w8, w9
-    b.ne close_disable
-    ldr  w8, [sp, #0x44]
-    cmp  w8, #1
-    b.ne close_disable
-    add  x0, sp, #0x40
-    mov  x1, #0x1C
-    bl #{ALIAS + crc32_bin}
-    ldr  w9, [sp, #0x5C]
-    cmp  w0, w9
-    b.ne close_disable
-    ldr  w8, [sp, #0x48]
-    tbz  w8, #0, close_disable         // FLAG_SLOT_EXEC must be set
-    str  w8, [x19, #0x34]              // cache policy_flags
-
-    // 5) Read & verify SLTX header @ work_slot:0x700000
-    mov  x0, x21
-    add  x1, sp, #0x40
-    movz x2, #0x70, lsl #16
-    mov  x3, #32
-    bl #{ALIAS + BIN_BIO_READ}
-    cmp  x0, #32
-    b.ne close_disable
-    ldr  w8, [sp, #0x40]
-    movz w9, #0x4C53
-    movk w9, #0x5854, lsl #16
-    cmp  w8, w9
-    b.ne close_disable
-    ldr  w8, [sp, #0x44]
-    cmp  w8, #1
-    b.ne close_disable
-    add  x0, sp, #0x40
-    mov  x1, #0x18
-    bl #{ALIAS + crc32_bin}
-    ldr  w9, [sp, #0x58]
-    cmp  w0, w9
-    b.ne close_disable
-
-    ldr  w22, [sp, #0x4C]              // body_len
-    ldr  w23, [sp, #0x50]              // entry_off
-    ldr  w24, [sp, #0x54]              // body_crc32
-    cmp  w22, #4
-    b.lo close_disable
-    movz w9, #1, lsl #16               // max 64 KiB (easily raised later)
-    cmp  w22, w9
-    b.hi close_disable
-    cmp  w23, w22
-    b.hs close_disable
-
-    // 6) Allocate exclusive 2 MiB-aligned arena: 2 MiB RO+X + 64 KiB RW scratch!
-    movz x0, #0x20, lsl #16            // align = 0x200000 (2 MiB)
-    movz x1, #0x21, lsl #16            // size  = 0x210000 (2 MiB + 64 KiB)
-    bl #{ALIAS + BIN_MEMALIGN}
-    cbz  x0, close_disable
-    tst  x0, #0x1FFFFF                 // defensive: must be 2 MiB-aligned
-    b.ne close_disable
-    mov  x20, x0
-
-    // 7) Read SLTX body into arena, close the work slot, verify body CRC32
-    mov  x0, x21
-    mov  x1, x20
-    movz x2, #0x70, lsl #16
-    add  x2, x2, #32
-    mov  x3, x22
-    bl #{ALIAS + BIN_BIO_READ}
-    str  x0, [sp, #0x60]               // save across bio_close!
-    mov  x0, x21
-    bl #{ALIAS + BIN_BIO_CLOSE}
-    ldr  x8, [sp, #0x60]
-    cmp  x8, x22
+    if page_walk:
+        walk_src = """
+    // 9) Walk TTBR1_EL1 and flip every 4 KiB page covering [arena, arena+body_len)
+    //    to RO+X. Also accepts a 2 MiB block descriptor anywhere in the walk.
+    add  x15, x20, x22
+    add  x15, x15, #0xFFF
+    and  x15, x15, #0xfffffffffffff000
+    mov  x14, x20
+walk_page:
+    mrs  x1, ttbr1_el1
+    and  x3, x1, #0xfffffffff000
+    mrs  x2, tcr_el1
+    ubfx x2, x2, #16, #6
+    mov  x8, #55
+    sub  x8, x8, x2
+    movz x6, #0xFFFF, lsl #48
+walk_lp:
+    lsr  x5, x14, x8
+    and  x5, x5, #0x1FF
+    add  x11, x3, x5, lsl #3
+    add  x11, x11, x6
+    ldr  x7, [x11]
+    and  x9, x7, #3
+    cmp  x9, #1
+    b.eq walk_blk
+    cmp  x9, #3
     b.ne early_disable
-
-    mov  x0, x20
-    mov  x1, x22
-    bl #{ALIAS + crc32_bin}
-    cmp  w0, w24
+    cmp  x8, #12
+    b.eq walk_leaf
+    and  x3, x7, #0xfffffffff000
+    sub  x8, x8, #9
+    b    walk_lp
+walk_leaf:
+    and  x7, x7, #0xff9fffffffffffff   // clear PXN & UXN
+    orr  x7, x7, #0x80                 // set AP[2] (RO+X)
+    str  x7, [x11]
+    add  x14, x14, #0x1000
+    cmp  x14, x15
+    b.lo walk_page
+    b    walk_done
+walk_blk:
+    cmp  x8, #21                       // only a 2 MiB block is safe to flip
     b.ne early_disable
-
-    // 8) Clean D-cache over [x20, x20+x22)
-    mov  x12, x20
-    add  x13, x20, x22
-dc_lp:
-    dc civac, x12
-    add  x12, x12, #0x40
-    cmp  x12, x13
-    b.lo dc_lp
+    and  x7, x7, #0xff9fffffffffffff   // clear PXN & UXN
+    orr  x7, x7, #0x80                 // set AP[2] (RO+X)
+    str  x7, [x11]
+walk_done:
     dsb sy
-
+    tlbi vmalle1
+    dsb sy
+    ic ialluis
+    dsb sy
+    isb
+"""
+    else:
+        walk_src = """
     // 9) Walk TTBR1_EL1 and flip ONLY this 2 MiB L2 block to RO+X permanently
     mrs  x1, ttbr1_el1
     and  x3, x1, #0xfffffffff000
@@ -491,6 +434,141 @@ wlk_blk:
     ic ialluis
     dsb sy
     isb
+"""
+    src = f"""
+    b early_boot_entry                 // +0x00 (bin@0x00C90, hooks 0x02608 drv_video_init)
+    b boot_logo_entry                  // +0x04 (bin@0x00C94, hooks 0x07B48 mt_disp_show_fastboot_logo)
+    b ui_tick_entry                    // +0x08 (bin@0x00C98, hooks 0x07E4C selectkeydetect sleep)
+
+// ---- Entry 0: early_boot_entry (replaces bl 0x3D8FC at bin@0x02608) ----
+// Stack frame (0x80 B):
+//   +0x00..0x3F saved regs (x29,x30,x19..x25)
+//   +0x40..0x5F 32 B scratch (POLICY / SLTX header)
+//   +0x60       bio_read return count (safe across bl bio_close!)
+//   +0x68       saved drv_video_init() return value
+early_boot_entry:
+    stp x29, x30, [sp, #-0x80]!
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    stp x23, x24, [sp, #0x30]
+
+    // 1) Replay stock drv_video_init() and preserve its return value
+    bl #{alias + vinit_orig}
+    str x0, [sp, #0x68]
+
+    // 2) Clear entire 64 B UI_STATE
+    adrp x19, #{ui_state & ~0xFFF}
+    add  x19, x19, #{ui_state & 0xFFF}
+    stp xzr, xzr, [x19, #0x00]
+    stp xzr, xzr, [x19, #0x10]
+    stp xzr, xzr, [x19, #0x20]
+    stp xzr, xzr, [x19, #0x30]
+
+    // 3) Open the declared work slot once for both POLICY and SLTX
+    adr  x0, s_lkb
+    bl #{alias + bio_open}
+    cbz  x0, early_disable
+    mov  x21, x0
+
+    // 4) Read & verify POLICY @ work_slot:0x7F0000
+    add  x1, sp, #0x40
+    {mov64_asm('x2', policy_off)}
+    mov  x3, #32
+    bl #{alias + bio_read}
+    cmp  x0, #32
+    b.ne close_disable
+    ldr  w8, [sp, #0x40]
+    movz w9, #0x4C50
+    movk w9, #0x5943, lsl #16
+    cmp  w8, w9
+    b.ne close_disable
+    ldr  w8, [sp, #0x44]
+    cmp  w8, #1
+    b.ne close_disable
+    add  x0, sp, #0x40
+    mov  x1, #0x1C
+    bl #{alias + crc32_bin}
+    ldr  w9, [sp, #0x5C]
+    cmp  w0, w9
+    b.ne close_disable
+    ldr  w8, [sp, #0x48]
+    tbz  w8, #0, close_disable         // FLAG_SLOT_EXEC must be set
+    str  w8, [x19, #0x34]              // cache policy_flags
+
+    // 5) Read & verify SLTX header @ work_slot:0x700000
+    mov  x0, x21
+    add  x1, sp, #0x40
+    {mov64_asm('x2', slot_off)}
+    mov  x3, #32
+    bl #{alias + bio_read}
+    cmp  x0, #32
+    b.ne close_disable
+    ldr  w8, [sp, #0x40]
+    movz w9, #0x4C53
+    movk w9, #0x5854, lsl #16
+    cmp  w8, w9
+    b.ne close_disable
+    ldr  w8, [sp, #0x44]
+    cmp  w8, #1
+    b.ne close_disable
+    add  x0, sp, #0x40
+    mov  x1, #0x18
+    bl #{alias + crc32_bin}
+    ldr  w9, [sp, #0x58]
+    cmp  w0, w9
+    b.ne close_disable
+
+    ldr  w22, [sp, #0x4C]              // body_len
+    ldr  w23, [sp, #0x50]              // entry_off
+    ldr  w24, [sp, #0x54]              // body_crc32
+    cmp  w22, #4
+    b.lo close_disable
+    movz w9, #1, lsl #16               // max 64 KiB (easily raised later)
+    cmp  w22, w9
+    b.hi close_disable
+    cmp  w23, w22
+    b.hs close_disable
+
+    // 6) Allocate exclusive 2 MiB-aligned arena: 2 MiB RO+X + 64 KiB RW scratch!
+    movz x0, #0x20, lsl #16            // align = 0x200000 (2 MiB)
+    movz x1, #0x21, lsl #16            // size  = 0x210000 (2 MiB + 64 KiB)
+    bl #{alias + memalign_bin}
+    cbz  x0, close_disable
+    tst  x0, #0x1FFFFF                 // defensive: must be 2 MiB-aligned
+    b.ne close_disable
+    mov  x20, x0
+
+    // 7) Read SLTX body into arena, close the work slot, verify body CRC32
+    mov  x0, x21
+    mov  x1, x20
+    {mov64_asm('x2', slot_off)}
+    add  x2, x2, #32
+    mov  x3, x22
+    bl #{alias + bio_read}
+    str  x0, [sp, #0x60]               // save across bio_close!
+    mov  x0, x21
+    bl #{alias + bio_close}
+    ldr  x8, [sp, #0x60]
+    cmp  x8, x22
+    b.ne early_disable
+
+    mov  x0, x20
+    mov  x1, x22
+    bl #{alias + crc32_bin}
+    cmp  w0, w24
+    b.ne early_disable
+
+    // 8) Clean D-cache over [x20, x20+x22)
+    mov  x12, x20
+    add  x13, x20, x22
+dc_lp:
+    dc civac, x12
+    add  x12, x12, #0x40
+    cmp  x12, x13
+    b.lo dc_lp
+    dsb sy
+
+    {walk_src}
 
     // 10) Commit UI_STATE and dispatch EVT_EARLY_INIT (x3 = 1)
     str  x20, [x19, #0x20]
@@ -502,15 +580,15 @@ wlk_blk:
 
     mov  x0, x20
     mov  w1, w22
-    adrp x2, #{ALIAS}
-    add  x2, x2, #{BIN_API_TBL}
+    adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
+    add  x2, x2, #{api_tbl_bin & 0xFFF}
     mov  w3, #1                        // EVT_EARLY_INIT
     blr  x9
     b    early_ret
 
 close_disable:
     mov  x0, x21
-    bl #{ALIAS + BIN_BIO_CLOSE}
+    bl #{alias + bio_close}
 early_disable:
     mov  w8, #2
     str  w8, [x19, #0x00]
@@ -527,8 +605,8 @@ boot_logo_entry:
     stp x29, x30, [sp, #-0x20]!
     str x19, [sp, #0x10]
 
-    adrp x19, #{VA_UI_STATE & ~0xFFF}
-    add  x19, x19, #{VA_UI_STATE & 0xFFF}
+    adrp x19, #{ui_state & ~0xFFF}
+    add  x19, x19, #{ui_state & 0xFFF}
     str  xzr, [x19, #0x38]             // immediately disarm early dputc_cb!
     ldr  w8, [x19, #0x00]
     cmp  w8, #1
@@ -542,8 +620,8 @@ boot_logo_entry:
     ldr  x0, [x19, #0x20]              // slot_base
     ldr  w1, [x19, #0x30]              // slot_len
     ldr  x9, [x19, #0x28]              // slot_entry
-    adrp x2, #{ALIAS}
-    add  x2, x2, #{BIN_API_TBL}
+    adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
+    add  x2, x2, #{api_tbl_bin & 0xFFF}
     mov  w3, #2                        // EVT_FASTBOOT_LOGO
     blr  x9
     cbz  w0, fallback_vivo_logo        // slot returns 0 -> show stock vivo logo; !=0 -> skip!
@@ -555,17 +633,17 @@ boot_logo_entry:
 fallback_vivo_logo:
     ldr x19, [sp, #0x10]
     ldp x29, x30, [sp], #0x20
-    b #{ALIAS + BIN_LOGO_ORIG}
+    b #{alias + logo_orig}
 
 // ---- Entry 2: ui_tick_entry (replaces bl 0x12250 at bin@0x07E4C) ----
 ui_tick_entry:
     stp x29, x30, [sp, #-0x20]!
     str x19, [sp, #0x10]
 
-    bl #{ALIAS + BIN_TICK_ORIG}        // replay thread_sleep(150)
+    bl #{alias + tick_orig}        // replay thread_sleep(150)
 
-    adrp x19, #{VA_UI_STATE & ~0xFFF}
-    add  x19, x19, #{VA_UI_STATE & 0xFFF}
+    adrp x19, #{ui_state & ~0xFFF}
+    add  x19, x19, #{ui_state & 0xFFF}
     ldr  w8, [x19, #0x00]
     cmp  w8, #1
     b.ne tick_ret
@@ -575,19 +653,19 @@ ui_tick_entry:
     cbz  w8, tick_call
 
     mov  w0, #1
-    bl #{ALIAS + BIN_KEY_PRESSED}
+    bl #{alias + key_pressed}
     ldr  w8, [x19, #0x14]
     eor  w9, w0, w8
     tbnz w9, #0, tick_call
 
     mov  w0, #6
-    bl #{ALIAS + BIN_KEY_PRESSED}
+    bl #{alias + key_pressed}
     ldr  w8, [x19, #0x18]
     eor  w9, w0, w8
     tbnz w9, #0, tick_call
 
-    adrp x8, #{VA_PWR_SEQ & ~0xFFF}
-    ldr  w9, [x8, #{VA_PWR_SEQ & 0xFFF}]
+    adrp x8, #{pwr_seq & ~0xFFF}
+    ldr  w9, [x8, #{pwr_seq & 0xFFF}]
     ldr  w10, [x19, #0x10]
     cmp  w9, w10
     b.eq tick_ret
@@ -596,8 +674,8 @@ tick_call:
     ldr  x0, [x19, #0x20]
     ldr  w1, [x19, #0x30]
     ldr  x9, [x19, #0x28]
-    adrp x2, #{ALIAS}
-    add  x2, x2, #{BIN_API_TBL}
+    adrp x2, #{(alias + api_tbl_bin) & ~0xFFF}
+    add  x2, x2, #{api_tbl_bin & 0xFFF}
     mov  w3, #3                        // EVT_FASTBOOT_TICK
     blr  x9
 
@@ -610,11 +688,11 @@ tick_ret:
 s_lkb: .asciz "{work_slot}"
     .balign 4
 """
-    enc, _cnt = _KS.asm(src, ALIAS + BIN_CAVE)
+    enc, _cnt = _KS.asm(src, alias + cave_bin)
     if enc is None:
         raise RuntimeError("failed to assemble boot_slot_loader")
     code = bytes(enc)
-    assert len(code) <= CAVE_MAX, f"boot_slot_loader {len(code)} B > {CAVE_MAX} B"
+    assert len(code) <= max_len, f"boot_slot_loader {len(code)} B > {max_len} B"
     return code, 4, 8
 
 
@@ -715,6 +793,8 @@ def emit_all_v24_patches(
     *,
     fallback_slot: str = DEFAULT_FALLBACK_SLOT,
     enable_write_guard: bool = True,
+    policy_off: int = 0x7F0000,
+    slot_off: int = SLTX_DEFAULT_OFF,
 ) -> dict[str, dict]:
     from core.v23_patches import build_smart_fbgate
 
@@ -729,11 +809,14 @@ def emit_all_v24_patches(
         wdt_sw_ok=True,
         banner_dispatch_bin=BIN_DPUTC_CAVE + banner_off,
         work_slot=work_slot,
+        policy_off=policy_off,
     )
     # Locate crc32_fn ("mvn w2, wzr" = e2033f2a) dynamically inside smart_fbgate so it can never drift!
     crc_rel = fbgate_code.index(bytes.fromhex("e2033f2a"))
     crc_bin = 0x007D0 + crc_rel
-    loader_code, logo_off, tick_off = build_boot_slot_ui(crc32_bin=crc_bin, work_slot=work_slot)
+    loader_code, logo_off, tick_off = build_boot_slot_ui(
+        crc32_bin=crc_bin, work_slot=work_slot, policy_off=policy_off, slot_off=slot_off
+    )
     out = {
         "fbgate_nop_0xE044": {
             "body_off": BIN_FBGATE_NOP,
@@ -979,6 +1062,8 @@ def emit_all_v24_profile_patches(
     *,
     fallback_slot: str = DEFAULT_FALLBACK_SLOT,
     enable_write_guard: bool = True,
+    policy_off: int = 0x7F0000,
+    slot_off: int = SLTX_DEFAULT_OFF,
 ) -> dict[str, dict]:
     """Emit all Python-generated patches carried in profiles/z8-v24-public.toml.
 
@@ -990,7 +1075,7 @@ def emit_all_v24_profile_patches(
 
     work_slot = normalize_slot(work_slot)
     fallback_slot = normalize_slot(fallback_slot)
-    v23 = emit_all_v23_patches(work_slot=work_slot)
+    v23 = emit_all_v23_patches(work_slot=work_slot, policy_off=policy_off)
     t2_blob = build_t1t2_trampoline()[28:]
 
     out: dict[str, dict] = {
@@ -1016,6 +1101,8 @@ def emit_all_v24_profile_patches(
             work_slot=work_slot,
             fallback_slot=fallback_slot,
             enable_write_guard=enable_write_guard,
+            policy_off=policy_off,
+            slot_off=slot_off,
         )
     )
 

@@ -64,6 +64,8 @@ from core.fbui_pro import (  # noqa: E402
     VA_VMM_ALLOC_PHYS,
     build_fbui_pro_module,
 )
+from core.fbui_pro_parts.symbols import Z8_OS5_SYMBOLS  # noqa: E402
+from dataclasses import replace as _dc_replace  # noqa: E402
 
 KS = Ks(KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN)
 
@@ -117,7 +119,7 @@ def _read_cstr(mu: Uc, addr: int, max_len: int = 64) -> str:
     return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
 
 
-def _setup_uc(blob: bytes, *, mblock_pa: int = STAGE_PA) -> tuple[Uc, dict]:
+def _setup_uc(blob: bytes, *, mblock_pa: int = STAGE_PA, vmm_free_addr: int = 0) -> tuple[Uc, dict]:
     mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     mu.mem_map(ARENA_ADDR, ARENA_MAP_SIZE)
     mu.mem_map(TABLE_ADDR, 0x0010_0000)   # TABLE/STUB/BDEV/STACK/SCRATCH
@@ -149,12 +151,15 @@ def _setup_uc(blob: bytes, *, mblock_pa: int = STAGE_PA) -> tuple[Uc, dict]:
     mu.mem_write(VA_MBLOCK_ALLOC, ret_insn)
     mu.mem_write(VA_VMM_ALLOC_PHYS, ret_insn)
     mu.mem_write(SENTINEL, ret_insn)
+    if vmm_free_addr:
+        mu.mem_write(vmm_free_addr, ret_insn)
 
     state: dict = {
         "memalign": [],
         "mblock_calls": [],
         "vmm_calls": [],
         "bio_opens": [],
+        "vmm_free_calls": [],
     }
 
     def on_code(uc: Uc, addr: int, _size: int, _user: object) -> None:
@@ -185,6 +190,12 @@ def _setup_uc(blob: bytes, *, mblock_pa: int = STAGE_PA) -> tuple[Uc, dict]:
                 "mmu_flags": uc.reg_read(UC_ARM64_REG_W7),
             })
             uc.mem_write(va_out_ptr, struct.pack("<Q", RAW_STAGE_VA))
+            uc.reg_write(UC_ARM64_REG_W0, 0)
+        elif vmm_free_addr and addr == vmm_free_addr:
+            state["vmm_free_calls"].append({
+                "aspace": uc.reg_read(UC_ARM64_REG_X0),
+                "va": uc.reg_read(UC_ARM64_REG_X1),
+            })
             uc.reg_write(UC_ARM64_REG_W0, 0)
         elif addr == BIO_STUB_ADDR:
             part = _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0))
@@ -407,6 +418,38 @@ def main() -> int:
     assert bytes(mu4.mem_read(STAGE_VA + vb_off, 0x1000)) == guard_bytes, "oversized payload was corrupted"
     assert bytes(mu4.mem_read(STAGE_VA + ftr_off, 4)) == b"\x00\x00\x00\x00", "stray AVBf written on oversize"
     print("[PASS] T8 oversized bare image preserves payload without synthesizing AVBf")
+
+    # T9: deferred mapping (MT6991): staging VA is freed before returning; hooks lazily remap.
+    free_stub = 0xFFFF_0000_8006_A200
+    syms_defer = _dc_replace(Z8_OS5_SYMBOLS, vmm_free_region=free_stub)
+    blob_defer = build_fbui_pro_module(symbols=syms_defer, defer_stage_map=True)
+    entry_defer = _find_evt5_entry(blob_defer)
+    mu5, st5 = _setup_uc(blob_defer, mblock_pa=STAGE_PA, vmm_free_addr=free_stub)
+    ret_defer = _run_evt5(mu5, entry_defer, dl_size, payload)
+    assert ret_defer == 1, f"deferred evt5 returned {ret_defer}"
+    assert len(st5["vmm_calls"]) == 1 and len(st5["vmm_free_calls"]) == 1, (st5["vmm_calls"], st5["vmm_free_calls"])
+    assert st5["vmm_free_calls"][0] == {"aspace": VA_KERNEL_ASPACE, "va": RAW_STAGE_VA}
+    sv, sdl, scap, spa, salloc = struct.unpack("<QQQQQ", mu5.mem_read(ARENA_ADDR + RW_STATE_OFF, 40))
+    assert (sv, sdl, scap) == (0, dl_size, FB_BOOT_STAGE_MIN), (hex(sv), sdl, hex(scap))
+    assert (spa, salloc) == (STAGE_PA, FB_BOOT_STAGE_MIN + 0x1000), (hex(spa), hex(salloc))
+    pre_fn5 = struct.unpack("<Q", mu5.mem_read(VA_AVB_OPS + 0x20, 8))[0]
+    rc5, ptr5, nb5 = _call_preloaded(mu5, pre_fn5, "boot_a", FB_BOOT_STAGE_MIN)
+    assert (rc5, ptr5, nb5) == (0, STAGE_VA, FB_BOOT_STAGE_MIN), (rc5, hex(ptr5), hex(nb5))
+    assert len(st5["vmm_calls"]) == 2, st5["vmm_calls"]
+    vc2 = st5["vmm_calls"][1]
+    assert vc2["paddr"] == STAGE_PA and vc2["size"] == FB_BOOT_STAGE_MIN + 0x1000, vc2
+    # After lazy remap, ram_bdev_read must serve the staged payload again.
+    ram_fn5 = struct.unpack("<Q", mu5.mem_read(BDEV_ADDR + 0x68, 8))[0]
+    out5 = SCRATCH_ADDR + 0x300
+    mu5.reg_write(UC_ARM64_REG_SP, STACK_ADDR)
+    mu5.reg_write(UC_ARM64_REG_LR, SENTINEL)
+    mu5.reg_write(UC_ARM64_REG_X0, BDEV_ADDR)
+    mu5.reg_write(UC_ARM64_REG_X1, out5)
+    mu5.reg_write(UC_ARM64_REG_X2, 0)
+    mu5.reg_write(UC_ARM64_REG_X3, 8)
+    mu5.emu_start(ram_fn5, SENTINEL, count=2000)
+    assert bytes(mu5.mem_read(out5, 8)) == b"ANDROID!"
+    print("[PASS] T9 deferred staging frees VA before AVB and lazily remaps in preloaded/bdev hooks")
     return 0
 
 

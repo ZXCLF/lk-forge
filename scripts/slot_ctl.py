@@ -265,13 +265,21 @@ def build_ambient_install_plan(
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
     asset_off: int = AMBIENT_ASSET_OFF,
+    slot_off: int = SLTX_DEFAULT_OFF,
+    policy_off: int = POLICY_DEFAULT_OFF,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
+    log_layout=None,
+    bdev_layout=None,
+    mblock_align=0x1000,
+    defer_stage_map=False,
 ) -> list[tuple[str, int, bytes]]:
     """Build ordered (label, offset, stg1_payload) writes for Ambient v9.2 (AMBA@asset_off + SLTX@0x700000).
 
     AMBA v2 is written in <=64 KiB readback-verified chunks BEFORE SLTX so an interrupted transfer
     never leaves an active SLTX pointing at an unpopulated asset pack.
     """
-    asset_off = validate_ambient_asset_off(asset_off)
+    asset_off = validate_ambient_asset_off(asset_off, slot_off=slot_off, policy_off=policy_off)
     amba = build_ambient_asset_blob()
     plan: list[tuple[str, int, bytes]] = []
     total_chunks = (len(amba) + SLOTWRITE_CHUNK_MAX - 1) // SLOTWRITE_CHUNK_MAX
@@ -288,9 +296,16 @@ def build_ambient_install_plan(
         device_model=device_model,
         device_soc=device_soc,
         asset_off=asset_off,
+        policy_off=policy_off,
+        stride_align_px=stride_align_px,
+        key_scheme=key_scheme,
+        log_layout=log_layout,
+        bdev_layout=bdev_layout,
+        mblock_align=mblock_align,
+        defer_stage_map=defer_stage_map,
     )
     pkg = pack_slot_module(body)
-    plan.append((f"SLTX module ({len(pkg)} B)", SLTX_DEFAULT_OFF, build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)))
+    plan.append((f"SLTX module ({len(pkg)} B)", slot_off, build_slotwrite_payload(syms, slot_off, pkg, part=work_slot)))
     return plan
 
 
@@ -359,7 +374,21 @@ def main(argv: list[str] | None = None) -> int:
         f"[slot_ctl] work={work_slot} fallback={policy['fallback']} "
         f"profile={profile.name}{ov_tag}"
     )
+    from core.layout import layout_from_profile
+    from core.profile_loader import load_profile
+    from core.fbstride import stride_align_from_profile
+    from core.keymap import key_scheme_from_profile
+    from core.logmap import log_layout_from_profile
+    from core.bdevmap import bdev_layout_from_profile
+    from core.fastbootcfg import fastboot_stage_layout_from_profile
     try:
+        _lp = load_profile(profile)
+        layout = layout_from_profile(_lp)
+        stride_align = stride_align_from_profile(_lp)
+        key_scheme = key_scheme_from_profile(_lp)
+        log_layout = log_layout_from_profile(_lp)
+        bdev_layout = bdev_layout_from_profile(_lp)
+        fb_stage = fastboot_stage_layout_from_profile(_lp)
         syms = load_syms_from_profile(profile, overlay_path=overlay)
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}")
@@ -386,10 +415,10 @@ def main(argv: list[str] | None = None) -> int:
             f"slot={decoded['active_slot']} ro_fb={int(fview['fallback_ro'])} "
             f"ro_pl={int(fview['preloader_ro'])} ui={fview['ui_theme']}"
         )
-        pl = build_slotwrite_payload(syms, POLICY_DEFAULT_OFF, raw, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.policy_off, raw, part=work_slot)
     elif a.cmd == "install-info":
         pkg = pack_slot_module(build_info_module(a.message))
-        pl = build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.slot_off, pkg, part=work_slot)
     elif a.cmd == "install-fbui":
         if a.style == "ambient":
             dev_info = _load_merged_device_info(profile, overlay)
@@ -399,7 +428,15 @@ def main(argv: list[str] | None = None) -> int:
                 wait_ms=a.wait_ms,
                 device_model=str(dev_info["model"]),
                 device_soc=str(dev_info["soc"]),
-                asset_off=int(dev_info["ambient_asset_off"]),
+                asset_off=layout.asset_off,
+                slot_off=layout.slot_off,
+                policy_off=layout.policy_off,
+                stride_align_px=stride_align,
+                key_scheme=key_scheme,
+                log_layout=log_layout,
+                bdev_layout=bdev_layout,
+                mblock_align=fb_stage.mblock_align,
+                defer_stage_map=fb_stage.defer_stage_map,
             )
             for label, off, step_pl in plan:
                 print(f"[slot_ctl] install-fbui(ambient) {label} -> {work_slot}@0x{off:X} ({len(step_pl)} B)")
@@ -409,15 +446,15 @@ def main(argv: list[str] | None = None) -> int:
                     return rc
             return 0
         if a.style == "pro":
-            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms)
+            body = build_fbui_pro_module(interactive_ms=max(0, a.wait_ms), work_slot=work_slot, symbols=syms, policy_off=layout.policy_off, stride_align_px=stride_align, key_scheme=key_scheme, log_layout=log_layout, bdev_layout=bdev_layout, mblock_align=fb_stage.mblock_align, defer_stage_map=fb_stage.defer_stage_map)
         elif a.style == "abl":
-            body = build_fbui_abl_module()
+            body = build_fbui_abl_module(stride_align_px=stride_align)
         else:
-            body = build_fbui_min_module()
+            body = build_fbui_min_module(stride_align_px=stride_align)
         pkg = pack_slot_module(body)
-        pl = build_slotwrite_payload(syms, SLTX_DEFAULT_OFF, pkg, part=work_slot)
+        pl = build_slotwrite_payload(syms, layout.slot_off, pkg, part=work_slot)
     elif a.cmd == "run":
-        pl = build_slotrun_payload(syms, part=work_slot)
+        pl = build_slotrun_payload(syms, part=work_slot, policy_off=layout.policy_off, slot_off=layout.slot_off)
         timeout = a.timeout
     else:
         return 2

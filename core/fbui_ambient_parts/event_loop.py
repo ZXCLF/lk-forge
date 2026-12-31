@@ -3,6 +3,8 @@
 """core/fbui_ambient_parts/event_loop.py -- Unified Ambient+Classic dispatcher, key FSM, and storage helpers."""
 from __future__ import annotations
 
+from core.fbstride import stride_bytes_asm
+from core.keymap import KEY_SCHEME_MT6991, validate_key_scheme
 from core.brand_bitmaps import (
     LOCKUP_H,
     LOCKUP_SHIFT_LEFT,
@@ -32,6 +34,7 @@ from core.fbui_pro_parts.symbols import (
     API_SET_NONRST2,
     API_UI_STATE,
     mov64,
+    mov_imm,
 )
 
 
@@ -43,8 +46,39 @@ def emit_ambient_event_loop(
     initial_sel: int = 0,
     memalign_va: int = 0,
     asset_off: int = AMBIENT_ASSET_OFF,
+    policy_off: int = 0x7F0000,
+    stride_align_px: int = 32,
+    key_scheme: str = "legacy",
 ) -> str:
     """Emit unified entry dispatcher, AMBA fail-closed guard, Ambient+Classic key loops, and early events."""
+    stride_src = stride_bytes_asm(stride_align_px)
+    key_scheme = validate_key_scheme(key_scheme)
+    if key_scheme == KEY_SCHEME_MT6991:
+        key_poll_src = f"""    ldr x9, [x19, #{API_KEY_PRESSED}]
+    cbz x9, amb_res_pwr
+    mov w0, #6
+    blr x9
+    and w26, w0, #1                    // MT6991 Vol-Up = key_pressed(6)
+    ldr x9, [x19, #0xD0]               // L1 API: vol_down_key_check (MT6991 GPIO EINT)
+    cbz x9, amb_vdn_none
+    blr x9
+    and w27, w0, #1                    // cur_vdn
+    b amb_vdn_done
+amb_vdn_none:
+    mov w27, wzr
+amb_vdn_done:
+"""
+    else:
+        key_poll_src = f"""    ldr x9, [x19, #{API_KEY_PRESSED}]
+    cbz x9, amb_res_pwr
+    mov w0, #1
+    blr x9
+    and w26, w0, #1                    // cur_vup
+    ldr x9, [x19, #{API_KEY_PRESSED}]
+    mov w0, #6
+    blr x9
+    and w27, w0, #1                    // cur_vdn
+"""
     inter_lo = interactive_ms & 0xFFFF
     inter_hi = (interactive_ms >> 16) & 0xFFFF
     hard_lo = hard_cap_ms & 0xFFFF
@@ -96,9 +130,7 @@ def emit_ambient_event_loop(
     cmp w23, w8
     b.hi err_nogd
 
-    add w8, w22, #31
-    and w8, w8, #0xFFFFFFE0
-    lsl x24, x8, #2                    // stride_bytes
+    {stride_src}
 
     cmp w3, #1                         // EVT_EARLY_INIT
     b.eq evt_early_init
@@ -176,17 +208,8 @@ amb_resident_tick:
     bl amb_load_ui_state
     bl cache_restore_meta
 
-    // Poll Vol-Up (1) and Vol-Down (6)
-    ldr x9, [x19, #{API_KEY_PRESSED}]
-    cbz x9, amb_res_pwr
-    mov w0, #1
-    blr x9
-    and w26, w0, #1                    // cur_vup
-    ldr x9, [x19, #{API_KEY_PRESSED}]
-    mov w0, #6
-    blr x9
-    and w27, w0, #1                    // cur_vdn
-
+    // Poll Vol-Up / Vol-Down (scheme-dependent)
+    {key_poll_src}
     ldr w8, [sp, #0x1F0]               // prev_vup
     ldr w9, [sp, #0x1F4]               // prev_vdn
     str w26, [sp, #0x1F0]
@@ -1559,7 +1582,7 @@ atpb_io:
     cbz x0, atpb_ret
     mov x26, x0
     add x1, x25, #0x80
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_WRITE}]
     cbz x9, atpb_close
@@ -1886,7 +1909,7 @@ issue_boot_ticket:
     cbz x0, ibt_ret
     mov x25, x0
     add x1, sp, #0x20
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_READ}]
     blr x9
@@ -1908,7 +1931,7 @@ issue_boot_ticket:
     str w0, [sp, #0x3C]
     mov x0, x25
     add x1, sp, #0x20
-    movz x2, #0x7F, lsl #16
+    {mov_imm('x2', policy_off)}
     mov x3, #32
     ldr x9, [x19, #{API_BIO_WRITE}]
     cbz x9, ibt_close

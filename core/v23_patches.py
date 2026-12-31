@@ -71,6 +71,30 @@ BIN_WDT_PET = 0x3E090
 BIN_WDT_ARM = 0x3E048
 
 POLICY_OFF = 0x7F0000
+
+
+def mov64_asm(reg: str, val: int) -> str:
+    """Emit movz/movk lines to materialize a 64-bit constant (assembly text).
+
+    Cheap-case 16-bit and 64 KiB-aligned constants to a single movz so hot
+    patches stay inside their tight caves.
+    """
+    val &= 0xFFFFFFFFFFFFFFFF
+    if val <= 0xFFFF:
+        return f"movz {reg}, #{val}"
+    if (val & 0xFFFF) == 0:
+        lines = [f"movz {reg}, #{(val >> 16) & 0xFFFF}, lsl #16"]
+        for shift in (32, 48):
+            part = (val >> shift) & 0xFFFF
+            if part:
+                lines.append(f"movk {reg}, #{part}, lsl #{shift}")
+        return "\n    ".join(lines)
+    lines = [f"movz {reg}, #{val & 0xFFFF}"]
+    for shift in (16, 32, 48):
+        part = (val >> shift) & 0xFFFF
+        if part:
+            lines.append(f"movk {reg}, #{part}, lsl #{shift}")
+    return "\n    ".join(lines)
 MISC_AB_OFF = 0x800
 
 
@@ -142,6 +166,7 @@ def build_smart_fbgate(
     wdt_sw_ok: bool = False,
     banner_dispatch_bin: int | None = None,
     work_slot: str = DEFAULT_WORK_SLOT,
+    policy_off: int = POLICY_OFF,
 ) -> bytes:
     """Assemble smart_fbgate at VA = ALIAS + 0x7D0 (must fit inside 608 B spare_c).
 
@@ -214,7 +239,7 @@ reason_ok:
 
     mov x0, x19
     add x1, sp, #0x30
-    movz x2, #0x7F, lsl #16            // 0x7F0000
+    {mov64_asm('x2', policy_off)}            // 0x7F0000
     mov x3, #32
     bl #{ALIAS + BIN_BIO_READ}
     cmp x0, #32
@@ -252,7 +277,7 @@ reason_ok:
 
     mov x0, x19
     add x1, sp, #0x30
-    movz x2, #0x7F, lsl #16
+    {mov64_asm('x2', policy_off)}
     mov x3, #32
     bl #{ALIAS + BIN_BIO_WRITE}
     mov x21, x0                        // save bytes written
@@ -366,10 +391,10 @@ s_misc: .asciz "misc"
     return code
 
 
-def emit_all_v23_patches(work_slot: str = DEFAULT_WORK_SLOT) -> dict[str, dict]:
+def emit_all_v23_patches(work_slot: str = DEFAULT_WORK_SLOT, *, policy_off: int = POLICY_OFF) -> dict[str, dict]:
     pwr_code = build_pwrkey_stub()
     t1t2_code = build_t1t2_trampoline()
-    smart_code = build_smart_fbgate(work_slot=work_slot)
+    smart_code = build_smart_fbgate(work_slot=work_slot, policy_off=policy_off)
     return {
         "pwrkey_stub_0x22C4": {
             "body_off": BIN_PWRKEY_STUB,
