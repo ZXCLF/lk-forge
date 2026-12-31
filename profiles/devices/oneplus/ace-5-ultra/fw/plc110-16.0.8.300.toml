@@ -519,9 +519,9 @@ name = "mt6991_ticker_thread_entry"
 container = "lk"
 body_off = 0x1900
 file = 0x1b00
-expect_bytes = "000000000000000000000000000000000000000000000000000000000000000000000000"
-write_bytes = "fd7bbea9f30b00f9b30d009073d23591e00313aa41068052ce4e00949bffff97fcffff17"
-note = "36 B independent 50 ms ticker thread loop"
+expect_bytes = "00000000000000000000000000000000000000000000000000000000000000000000000000000000"
+write_bytes = "5f2403d5fd7bbea9f30b00f9b30d009073d23591e00313aa41068052cd4e00949affff97fcffff17"
+note = "40 B independent 50 ms ticker thread loop"
 
 [[patch]]
 name = "mt6991_fastboot_logo_hook"
@@ -657,3 +657,4 @@ file = 0xb168
 expect_bytes = "15920094"
 write_bytes = "00008052"
 note = "fastboot app early bl ccci_init(NULL,0x63) -> mov w0,#0 (avoid duplicate modem 512MiB alloc)"
+

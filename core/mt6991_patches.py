@@ -278,6 +278,7 @@ def build_mt6991_ticker_thread(
     ev_va = alias + event_bin
     src = f"""
 mt6991_ticker_thread:
+    .word 0xD503245F                     // BTI C: thread entry is an indirect branch target
     stp x29, x30, [sp, #-0x20]!
     str x19, [sp, #0x10]
     adrp x19, #{ev_va & ~0xFFF}

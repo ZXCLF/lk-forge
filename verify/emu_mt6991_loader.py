@@ -1041,12 +1041,14 @@ def main() -> int:
     hook_ins = next(iter(md.disasm(forged[0x200 + USB_INIT_PHY_CALL_BIN:0x200 + USB_INIT_PHY_CALL_BIN + 4], USB_INIT_PHY_CALL_BIN)))
     wait_ins = next(iter(md.disasm(forged[0x200 + 0xE534:0x200 + 0xE538], 0xE534)))
     state_ins = next(iter(md.disasm(forged[0x200 + 0xE4D4:0x200 + 0xE4D8], 0xE4D4)))
+    bti = forged[0x200 + TICKER_ENTRY_BIN:0x200 + TICKER_ENTRY_BIN + 4] == bytes.fromhex("5f2403d5")
     passed = (
         hook_ins.mnemonic == "bl" and int(hook_ins.op_str.lstrip("#"), 16) == TICKER_START_BIN
         and wait_ins.mnemonic == "bl" and int(wait_ins.op_str.lstrip("#"), 16) == 0x15450
         and state_ins.mnemonic == "bl" and int(state_ins.op_str.lstrip("#"), 16) == 0xA298
+        and bti
     )
-    print(f"  [{'PASS' if passed else 'FAIL'}] ticker hook site: E748->{hook_ins.op_str}; E534->{wait_ins.op_str}; E4D4->{state_ins.op_str}")
+    print(f"  [{'PASS' if passed else 'FAIL'}] ticker hook site: E748->{hook_ins.op_str}; E534->{wait_ins.op_str}; E4D4->{state_ins.op_str}; bti={bti}")
     ok = ok and passed
 
     # ---- Fastboot logo trampoline ------------------------------------------------ ------------------------------------------------

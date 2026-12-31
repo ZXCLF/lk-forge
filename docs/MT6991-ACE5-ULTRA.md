@@ -31,8 +31,8 @@
 ### 2.2 仅离线验证 / 待刷机确认
 
 - 极光主题设备名解析：已修改 `amb_resolve_device_model()` 忽略 MTK 平台式 `product`（如 `k6991v1_64`），回退显示 profile 的 `OnePlus Ace 5 Ultra (PLC110)`；离线仿真 `emu_fbui_ambient.py` PASS，**尚未刷机确认显示效果**。
-- 独立 ticker 线程：在 `usb_init` 的 `0xE748` 调用点一次性创建 LK 线程（`thread_create`/`thread_resume`，50 ms `event_wait` 私有事件循环），线程入口 `0x1900` 直接调用共享 tick dispatcher；事件结构与 started 标志放在尾部数据零区 `0x1B5D74..0x1B5DBC`（可写、NX），不再依赖 USB recv 路径（旧 `0xE534`/`0xE4D4` 钩子已还原为原厂指令）。仅离线仿真通过，尚未上机复验。
-- 最新 `lk_a_menu_ambient.img`（`2309040b…`）尚未上机复验；刷入前请以真机结果为准。
+- 独立 ticker 线程：在 `usb_init` 的 `0xE748` 调用点一次性创建 LK 线程（`thread_create`/`thread_resume`，50 ms `event_wait` 私有事件循环），线程入口 `0x1900`（首条为 `BTI C`，间接分支要求）直接调用共享 tick dispatcher；事件结构与 started 标志放在尾部数据零区 `0x1B5D74..0x1B5DBC`（可写、NX），不再依赖 USB recv 路径（旧 `0xE534`/`0xE4D4` 钩子已还原为原厂指令）。仅离线仿真通过，尚未上机复验。
+- 最新 `lk_a_menu_ambient.img`（`ef0a8076…`）尚未上机复验；刷入前请以真机结果为准。
 - `verify/emu_mt6991_loader.py`、`verify/emu_mt6991_fetch.py` 均 PASS；`verify/run_all.py` 12/12 PASS（1 SKIP EMU_V24）；`build-verify` PASS，P3 24 条补丁回读一致。
 
 ### 2.3 尚未完成或尚未完成验证
@@ -122,10 +122,10 @@
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `93c73e1fa85b7b8a7b7f0c9e4dadaf026c6f7e9166e3cef2e232b3b90d3c7b90` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `2309040b05d89ec5cff2baea250d22ed8d7ad5fa26345a4b21cd8895f9cd84c7` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `8521b8f2bd2e7c529f8bdf12b8239b4fa6ccfa4ba59c4615a266fb9e0f9e4d43` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `d3833eb2c40e8a6c572eff7b81270931abfbc42fc660d527fea43960c0e21f9a` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `aceb02a46208e5cd5d9b3d926e7c7f3daa1171a46a14bcaf6c0397f86ad25582` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `ef0a80761762e4ba7602431ac09bb61dde7fa96c0c30a8f0972b1a0c81068945` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `a7ca080b2daa02689acd814447c8d15d3cb49676b3bdc563c857773439c4a331` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `da71930b6d270f57e31e47c71122694d1a88576f5d341e52671ee81fa46222d4` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_ambient.sltx` | 49,112 B | `784fcbc21ea0bc413246c4465503062b483bd5f6b299c88c6e028f47bdf6f3ca` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_pro.sltx` | 36,168 B | `ac62f875723a852eff470f26f22e50dfe916e203e02f083e55a59a0220907371` |
 
@@ -166,7 +166,7 @@ fastboot boot /path/to/boot_a.bin
 
 ## 7. 后续待办（按优先级）
 
-1. 刷最新 `lk_a_menu_ambient.img`（`2309040b…`）上机：确认极光主题设备名显示为 profile model，并验证连接→拔线→等待数秒按键仍有效→重连；同时确认真机不会因新 ticker 线程创建/调度异常（若异常可回退旧镜像）。
+1. 刷最新 `lk_a_menu_ambient.img`（`ef0a8076…`）上机：确认极光主题设备名显示为 profile model，并验证连接→拔线→等待数秒按键仍有效→重连；线程入口现有 `BTI C`，若仍异常可回退旧镜像。
 2. 移植写保护 Block 3A（`write_guard=true`、`CAP_WRITE_GUARD`、MT6991 flash/erase hook + 仿真负控制）。
 3. 决定 expdb 取证件路线：给 MT6991 写 `oem dump_pllk_log` 解析/落盘工具，或在 LK 上做通用 `partition-size:<任意分区>` getvar 支持后恢复 `fastboot fetch expdb`。
 4. 视需要移植 `oem stg1` 实现槽区热更新（当前只能整刷 `lk_a`）。
