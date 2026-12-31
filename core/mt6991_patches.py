@@ -82,6 +82,7 @@ USB_INIT_PHY_CALL_BIN = 0xE748  # bl 0x648A4 inside usb_init
 USB_INIT_PHY_ORIG_BIN = 0x648A4
 FASTBOOT_USB_STATE_FN_BIN = 0xA298
 FASTBOOT_CONTINUE_STATE_BIN = 0xA714   # bl after okay() in stock cmd_continue
+NOTIFY_BOOT_LINUX_ENTRY_BIN = 0x12DC0   # stock cmd_continue tail target after state=4
 POST_OKAY_DELAY_BIN = 0x1B00
 POST_OKAY_DELAY_MS = 100
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
@@ -683,6 +684,7 @@ def build_mt6991_fbboot_dispatch(
     """Assemble the fastboot 'boot' handler at 0xD9A80 (EVT_FASTBOOT_BOOT forwarder)."""
     s = _sym_va_map(prof, alias)
     ui_state = s["ui_state"]
+    current_time = s["current_time"]
     src = f"""
 mt6991_fbboot_dispatch:
     .word 0xD503245F                     // bti c: indirect target (fastboot command handler)
@@ -713,10 +715,21 @@ mt6991_fbboot_dispatch:
     blr  x9
     cbz  w0, fbboot_fail
     mov  w0, #1
-    bl   #{alias + state_fn_bin}       // ensure stock continue's OKAY is actually sent
+    bl   #{alias + state_fn_bin}       // state=1 required by the raw send path
+    adr  x0, s_okay
+    mov  w1, #4
+    bl   #{alias + FASTBOOT_SEND_BIN}  // send OKAY directly (raw transport)
+    bl   #{current_time}
+    mov  x19, x0
+pod_loop:
+    bl   #{current_time}
+    sub  x0, x0, x19
+    cmp  x0, #{POST_OKAY_DELAY_MS}
+    b.lo pod_loop
+    bl   #{alias + FASTBOOT_CONTINUE_STATE_BIN}  // stock state=4 + log
     ldp  x19, x20, [sp, #0x10]
     ldp  x29, x30, [sp], #0x40
-    b #{alias + continue_bin}
+    b #{alias + NOTIFY_BOOT_LINUX_ENTRY_BIN}
 fbboot_fail:
     adrp x9, #{(alias + pause_bin) & ~0xFFF}
     add  x9, x9, #{(alias + pause_bin) & 0xFFF}
@@ -726,6 +739,7 @@ fbboot_fail:
     ldp  x29, x30, [sp], #0x40
     b #{alias + fail_bin}
     .balign 4
+s_okay: .asciz "OKAY"
 s_bad: .asciz "bad"
 """
     enc, _cnt = _KS.asm(src, alias + FBBOOT_DISP_BIN)

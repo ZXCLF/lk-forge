@@ -100,6 +100,9 @@ from core.mt6991_patches import (
     FBBOOT_REG_HOOK_BIN,
     FBBOOT_REGISTER_BIN,
     CONTINUE_BIN,
+    NOTIFY_BOOT_LINUX_ENTRY_BIN,
+    FASTBOOT_CONTINUE_STATE_BIN,
+    FASTBOOT_SEND_BIN,
     FASTBOOT_FAIL_BIN,
     CRC32_BIN,
     WDT_PET_BIN,
@@ -784,13 +787,16 @@ def run_fbboot_case(forged: bytes, *, loaded: int, slot_ret: int, dl_base: int =
     uc.mem_write(SENTINEL, bytes.fromhex("000020d4"))
     uc.mem_write(ALIAS + WDT_SETLEN_BIN, bytes.fromhex("c0035fd6"))
     uc.mem_write(ALIAS + WDT_PET_BIN, bytes.fromhex("c0035fd6"))
+    for stub in (FASTBOOT_SEND_BIN, 0x147D0, FASTBOOT_CONTINUE_STATE_BIN):
+        uc.mem_write(ALIAS + stub, bytes.fromhex("c0035fd6"))
     ui = bytearray(0x40)
     struct.pack_into("<I", ui, 0x00, loaded)
     struct.pack_into("<Q", ui, 0x20, ARENA_VA)
     struct.pack_into("<Q", ui, 0x28, ARENA_VA)
     struct.pack_into("<I", ui, 0x30, 4)
     uc.mem_write(ALIAS + UI_STATE_BIN, bytes(ui))
-    st = {"slot": [], "pair": None, "continue": 0, "fail": [], "returned": False, "wdt_setlen": [], "wdt_pet": 0}
+    st = {"slot": [], "pair": None, "continue": 0, "fail": [], "returned": False, "wdt_setlen": [], "wdt_pet": 0,
+          "raw_okay": [], "state4": 0, "notify": 0, "time_calls": 0}
 
     def hook(uc, address, size, _ud):
         if address == SENTINEL:
@@ -825,6 +831,24 @@ def run_fbboot_case(forged: bytes, *, loaded: int, slot_ret: int, dl_base: int =
         if address == ALIAS + FASTBOOT_FAIL_BIN:
             st["fail"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + FASTBOOT_SEND_BIN:
+            st["raw_okay"].append((_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)), uc.reg_read(UC_ARM64_REG_X1) & 0xFFFFFFFF))
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + 0x147D0:
+            st["time_calls"] += 1
+            uc.reg_write(UC_ARM64_REG_X0, 0 if st["time_calls"] == 1 else 100)
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + FASTBOOT_CONTINUE_STATE_BIN:
+            st["state4"] += 1
+            uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+            return
+        if address == ALIAS + NOTIFY_BOOT_LINUX_ENTRY_BIN:
+            st["notify"] += 1
+            st["returned"] = True
+            uc.emu_stop()
             return
 
     uc.hook_add(UC_HOOK_CODE, hook)
@@ -1312,11 +1336,12 @@ def main() -> int:
     want_fb = (ARENA_VA, 4, ALIAS + API_TBL_BIN, 5)
     passed = (
         f["returned"] and len(f["slot"]) == 1 and f["slot"][0][:4] == want_fb
-        and f["pair"] == (0x12340000, 0x5000) and f["continue"] == 1 and f["fail"] == []
+        and f["pair"] == (0x12340000, 0x5000) and f["notify"] == 1 and f["fail"] == []
+        and f["raw_okay"] == [("OKAY", 4)] and f["state4"] == 1
         and f["wdt_setlen"] == [0x78] and f["wdt_pet"] >= 1
         and f["regs_ok"]
     )
-    detail = f"slot={f['slot']} pair={f['pair']} continue={f['continue']} fail={f['fail']} wdt={f['wdt_setlen']}/{f['wdt_pet']} regs_ok={f['regs_ok']}"
+    detail = f"slot={f['slot']} pair={f['pair']} notify={f['notify']} okay={f['raw_okay']} state4={f['state4']} fail={f['fail']} wdt={f['wdt_setlen']}/{f['wdt_pet']} regs_ok={f['regs_ok']}"
     print(f"  [{'PASS' if passed else 'FAIL'}] fastboot boot dispatch success: {detail}")
     ok = ok and passed
 
@@ -1324,7 +1349,7 @@ def main() -> int:
     f = run_fbboot_case(forged, loaded=1, slot_ret=0)
     passed = (
         f["returned"] and len(f["slot"]) == 1 and f["fail"] == ["bad"]
-        and f["continue"] == 0 and f["regs_ok"]
+        and f["notify"] == 0 and f["raw_okay"] == [] and f["regs_ok"]
     )
     detail = f"slot={len(f['slot'])} fail={f['fail']} continue={f['continue']}"
     print(f"  [{'PASS' if passed else 'FAIL'}] fastboot boot dispatch fail-closed: {detail}")
@@ -1332,7 +1357,7 @@ def main() -> int:
 
     # 36) loaded!=1 -> fastboot_fail('bad'), no slot call.
     f = run_fbboot_case(forged, loaded=2, slot_ret=1)
-    passed = f["returned"] and f["slot"] == [] and f["fail"] == ["bad"] and f["continue"] == 0 and f["regs_ok"]
+    passed = f["returned"] and f["slot"] == [] and f["fail"] == ["bad"] and f["notify"] == 0 and f["raw_okay"] == [] and f["regs_ok"]
     print(f"  [{'PASS' if passed else 'FAIL'}] fastboot boot loaded=2 fail-closed: fail={f['fail']} slot={len(f['slot'])}")
     ok = ok and passed
 
