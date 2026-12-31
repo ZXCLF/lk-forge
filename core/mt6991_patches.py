@@ -54,11 +54,11 @@ FBBOOT_REG_BIN = 0xD99A0
 FETCH_ENTRY_BIN = 0xD99F4
 API_TBL_BIN = 0xD9C64
 TICK_ENTRY_BIN = 0xD9D44
-# Payload-tail zero area (0x1B5D71..0x1B5E98, 295 B): USB-independent tick
-# dispatcher + idle hook. Last 8 bytes hold the 50 ms throttle timestamp.
-IDLE_TICK_BIN = 0x1B5D74
-IDLE_HOOK_BIN = 0x1B5E30
-IDLE_LAST_BIN = 0x1B5E90
+# Payload-tail zero area 0x1B5D74 is mapped NX (instruction abort at runtime),
+# so the USB-independent tick code lives in the .text padding hole at 0x1788.
+IDLE_TICK_BIN = 0x1788
+IDLE_HOOK_BIN = 0x1820
+IDLE_LAST_BIN = 0x1858
 LOGO_ENTRY_BIN = 0xD9E08
 DPUT_ENTRY_BIN = 0xD9E7C
 TICKET_ENTRY_BIN = 0xD9F1C
