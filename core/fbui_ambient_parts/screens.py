@@ -158,8 +158,9 @@ aibo_open:
     ldp x29, x30, [sp], #0x10
     ret
 
-// amb_resolve_device_model() -> x0 = runtime getvar("product") if non-empty & != "unknown",
-// else compile-time fallback as_hw_model_v (injected from profile [device].model).
+// amb_resolve_device_model() -> x0 = runtime getvar("product") when it is a real
+// product name (non-empty, not "unknown", not an MTK platform id such as
+// k6991v1_64 / mt6991), else compile-time fallback as_hw_model_v (profile model).
 amb_resolve_device_model:
     stp x29, x30, [sp, #-0x10]!
     adr x0, s_k_product
@@ -167,6 +168,24 @@ amb_resolve_device_model:
     cbz x0, ardm_fb
     ldrb w8, [x0]
     cbz w8, ardm_fb
+    // Reject MTK platform-style ids: 'k' + digit, or "mt".
+    orr w8, w8, #0x20
+    mov x9, x0
+    cmp w8, #0x6b                       // 'k'
+    b.ne ardm_chk_mt
+    ldrb w11, [x9, #1]
+    sub w11, w11, #0x30
+    cmp w11, #9
+    b.ls ardm_fb
+    b ardm_unknown
+ardm_chk_mt:
+    cmp w8, #0x6d                       // 'm'
+    b.ne ardm_unknown
+    ldrb w11, [x9, #1]
+    orr w11, w11, #0x20
+    cmp w11, #0x74                      // 't'
+    b.eq ardm_fb
+ardm_unknown:
     // Case-insensitive compare against s_unknown ("unknown")
     mov x9, x0
     adr x10, s_unknown
