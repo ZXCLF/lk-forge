@@ -30,6 +30,7 @@ PR 分支与 relock 分支共享同一套 `slot_c`、镜像补丁生成器、UI 
 
 - **C 槽 L3 UI（relock 镜像）**：Aurora / Classic 双主题、1272x2800 布局、按键、A/B 重试次数动态显示与工具页“重置重试次数 / 切换活动槽位”、启动横幅摄像头避让、重启/关机 ABI 均已上机确认。
 - **P5 RAM `fastboot boot`**：在 Ace 5 Ultra 上执行 `fastboot boot boot_a.img`（64 MiB 镜像），设备端返回 `C-SLOT:FBBOOT_OK` 并继续原厂启动流程，主机侧拿到 `OKAY`。该次实测使用 relock 基线镜像。
+- **Classic / pro 首次绘制修复与热更新路径（真机）**：通过 `scripts/slot_ctl.py install-fbui --style pro` 热更新后重启，完整 Classic 菜单直接显示、无需按音量键；确认了首次绘制兜底修复，也证明 `install-fbui` 热更新路径本身正常。
 - **L1 基础能力（既有 MT6991 镜像验证）**：`oem stg1 q/r`、`oem stg1 remote 0x1/0x3/0x4/0x100`、`fastboot fetch`、`expdb` 整镜像解析与 AEE gate 逻辑均在先前 MT6991 镜像/日志中验证过；当前分支保留同一套镜像补丁。
 
 ### 2.2 离线验证
@@ -249,7 +250,7 @@ MT6991 真机踩过的坑（当前均已修复/保留）：
 - Classic ABL 与 Deep Space Aurora 共用 `slot_c` 源码；`pro` 构建带 `SLOT_FORCE_CLASSIC=1`，体积显著更小。
 - `SLOT_UI_VSCALE=1` 按 1272x2800 缩放；`SLOT_BANNER_TOP_PAD`（profile `banner_top_pad=0x60`）把锁徽标/模式 pill 下移避开中置挖孔；`SLOT_AB_UI=1` 启用 `misc@0x800` 的 BCAB 动态 `tries/7` 与 A/B 切换；`SLOT_RAMBOOT=1` 只对 MT6991 profile 启用。
 - P4 的 A/B “重置重试次数 / 切换活动槽位”通过工具页确认框执行，写入 `misc@0x800` 并重算 CRC；主界面/工具页/崩溃页显示真实值。
-- **首次绘制兜底**：MT6991 的部分启动路径不会执行到 `EVT_FASTBOOT_LOGO`；Aurora 原本依靠 tick 的资产懒加载路径完成首次绘制，而 `SLOT_FORCE_CLASSIC` 的 `pro` 构建没有该兜底，导致启动后 `ui->drawn & 0xF == 0`、整屏为空，按音量键只重绘模式横幅。现已统一在 `amb_on_fastboot_tick()` 中检测 `drawn` 模式位为 0 时调用一次 `amb_on_fastboot_logo()` 完成整屏首次绘制；`EVT_FASTBOOT_LOGO` 正常执行时不会重复绘制。
+- **首次绘制兜底**：MT6991 的部分启动路径不会执行到 `EVT_FASTBOOT_LOGO`；Aurora 原本依靠 tick 的资产懒加载路径完成首次绘制，而 `SLOT_FORCE_CLASSIC` 的 `pro` 构建没有该兜底，导致启动后 `ui->drawn & 0xF == 0`、整屏为空，按音量键只重绘模式横幅。现已统一在 `amb_on_fastboot_tick()` 中检测 `drawn` 模式位为 0 时调用一次 `amb_on_fastboot_logo()` 完成整屏首次绘制；`EVT_FASTBOOT_LOGO` 正常执行时不会重复绘制。该修复已通过 pro 热更新在真机确认。
 - 构建产物（当前）：ambient SLTX `62,412 B`，pro SLTX `26,692 B`，AMBA v2 `563,876 B`；ambient 距 64 KiB 上限仍有余量。
 - 上游 2.5.2 的 `slot_c` 编译缓存必须把 `extra_defines` 纳入 key（本分支已修），否则 `pro` 会复用 `ambient` 的缓存产物。
 
@@ -298,6 +299,7 @@ fastboot -s <SN> boot /path/to/boot.img
 | P5 RAM boot | `fastboot boot boot_a.img`（64 MiB） | `C-SLOT:FBBOOT_OK`，主机 `OKAY`；只写 `lk_a` |
 | C 槽 UI | Aurora / Classic 1272x2800 真机 | 主题、按键、A/B 重试、横幅、重启/关机均正常 |
 | A/B 重试重置 / 槽位切换 | 工具页确认框 | 写入 `misc@0x800` 后计数/槽位生效（以真机观察为准） |
+| Classic/pro 首次绘制 | 热更新 pro 后重启 | 完整 Classic 菜单直接显示（无需按音量键） |
 | fetch / expdb / remote | 先前 MT6991 镜像 | 见历史记录；当前镜像补丁保留 |
 
 PR 原厂 stock 基线镜像的整机回归尚未完成；上表 P5/UI 证据来自 relock 基线镜像。
