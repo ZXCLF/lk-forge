@@ -70,7 +70,7 @@ except Exception as exc:  # pragma: no cover
 
 PROFILE = ROOT / "profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml"
 BASE_ENV = ("LK_FORGE_MT6991_BASE",)
-DEFAULT_BASE = ROOT / "out/mt6991/base/lk_acc5u_stock.img"
+DEFAULT_BASE = ROOT / "out/mt6991/base/lk_acc5u_universal.img"
 
 STUB_BIO_OPEN = 0x84318
 STUB_BIO_READ = 0x843AC

@@ -142,13 +142,6 @@ BANNER_DISPATCH_BIN = 0x2DF0     # EVT_BOOT_BANNER(4) dispatcher (boot_mode)
 USB_READ_CALL_BIN = 0xD274       # normal download path: bl usb_read
 USB_READ_ORIG_BIN = 0xE49C       # stock usb_read(buf, len)
 USB_READ_PROGRESS_BIN = 0x1D20   # chunked usb_read progress wrapper (guard tail free run)
-# Retained stock-image fixes: keep Orange State warning skipped and UFS write-protect
-# bypassed. These are explicit Forge patches on the pristine stock baseline (no
-# pseudo-relock lock-state spoofing on the PR branch).
-ORANGE_SKIP_BIN = 0x61CB4        # stock orange(2) b.cond -> unconditional b
-UFS_SWP_GATE1_BIN = 0xD8AF4      # ldr w8,[sp,#..];cbz -> mov w8,#1 (bypass SWP gate)
-UFS_SWP_GATE2_BIN = 0xD8B54      # ldr w1,[sp,#..];cbz -> mov w1,#1 (bypass SWP gate)
-UFS_SWP_IOCTL_BIN = 0xD8B5C      # UFS ioctl arg ldr w2 -> mov w2,#0
 STRNCMP_BIN = 0x87594
 MEMCMP_BIN = STRNCMP_BIN
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
@@ -2370,14 +2363,6 @@ def emit_mt6991_minimal_patches(
     usb_er_reg_write = _enc_adr(1, USB_ERASE_REG_BIN, USB_ERASE_WRAP_BIN)
     usb_read_expect = _enc_bl(USB_READ_CALL_BIN, USB_READ_ORIG_BIN)
     usb_read_write = _enc_bl(USB_READ_CALL_BIN, USB_READ_PROGRESS_BIN)
-    orange_expect = bytes.fromhex("e1030054")     # b.cond orange warning gate
-    orange_write = bytes.fromhex("1f000014")      # b unconditional skip
-    ufs1_expect = bytes.fromhex("e82f40b9")       # ldr w8,[sp,#..]
-    ufs1_write = bytes.fromhex("28008052")        # mov w8,#1
-    ufs2_expect = bytes.fromhex("e12f80b9")       # ldr w1,[sp,#..]
-    ufs2_write = bytes.fromhex("21008052")        # mov w1,#1
-    ufsio_expect = bytes.fromhex("02f945b9")      # ldr w2,[x8,#..]
-    ufsio_write = bytes.fromhex("02008052")       # mov w2,#0
 
     if stock is not None:
         for name, off, blob in (
@@ -2446,14 +2431,6 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock adr erase handler at 0xCA34 does not match expect_bytes")
         if stock[0x200 + USB_READ_CALL_BIN : 0x200 + USB_READ_CALL_BIN + 4] != usb_read_expect:
             raise ValueError("stock bl usb_read at 0xD274 does not match expect_bytes")
-        if stock[0x200 + ORANGE_SKIP_BIN : 0x200 + ORANGE_SKIP_BIN + 4] != orange_expect:
-            raise ValueError("stock orange branch at 0x61CB4 does not match pristine stock expect_bytes")
-        if stock[0x200 + UFS_SWP_GATE1_BIN : 0x200 + UFS_SWP_GATE1_BIN + 4] != ufs1_expect:
-            raise ValueError("stock UFS SWP gate1 at 0xD8AF4 does not match pristine stock expect_bytes")
-        if stock[0x200 + UFS_SWP_GATE2_BIN : 0x200 + UFS_SWP_GATE2_BIN + 4] != ufs2_expect:
-            raise ValueError("stock UFS SWP gate2 at 0xD8B54 does not match pristine stock expect_bytes")
-        if stock[0x200 + UFS_SWP_IOCTL_BIN : 0x200 + UFS_SWP_IOCTL_BIN + 4] != ufsio_expect:
-            raise ValueError("stock UFS ioctl arg at 0xD8B5C does not match pristine stock expect_bytes")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -2737,42 +2714,6 @@ def emit_mt6991_minimal_patches(
             banner,
             f"{len(banner)} B EVT_BOOT_BANNER(4) dispatcher (stock boot_mode)",
         ),
-        {
-            "name": "mt6991_orange_skip",
-            "container": "lk",
-            "body_off": hex(ORANGE_SKIP_BIN),
-            "file": hex(ORANGE_SKIP_BIN + 0x200),
-            "expect_bytes": orange_expect.hex(),
-            "write_bytes": orange_write.hex(),
-            "note": "stock orange(2) warning branch -> unconditional skip",
-        },
-        {
-            "name": "mt6991_ufs_swp_gate1",
-            "container": "lk",
-            "body_off": hex(UFS_SWP_GATE1_BIN),
-            "file": hex(UFS_SWP_GATE1_BIN + 0x200),
-            "expect_bytes": ufs1_expect.hex(),
-            "write_bytes": ufs1_write.hex(),
-            "note": "UFS SWP gate1 ldr w8,[sp,#..];cbz -> mov w8,#1 (bypass write-protect)",
-        },
-        {
-            "name": "mt6991_ufs_swp_gate2",
-            "container": "lk",
-            "body_off": hex(UFS_SWP_GATE2_BIN),
-            "file": hex(UFS_SWP_GATE2_BIN + 0x200),
-            "expect_bytes": ufs2_expect.hex(),
-            "write_bytes": ufs2_write.hex(),
-            "note": "UFS SWP gate2 ldr w1,[sp,#..];cbz -> mov w1,#1 (bypass write-protect)",
-        },
-        {
-            "name": "mt6991_ufs_swp_ioctl",
-            "container": "lk",
-            "body_off": hex(UFS_SWP_IOCTL_BIN),
-            "file": hex(UFS_SWP_IOCTL_BIN + 0x200),
-            "expect_bytes": ufsio_expect.hex(),
-            "write_bytes": ufsio_write.hex(),
-            "note": "UFS write-protect ioctl arg ldr w2 -> mov w2,#0",
-        },
     ] + (
         [
             {
@@ -2834,10 +2775,6 @@ __all__ = [
     "USB_READ_CALL_BIN",
     "USB_READ_ORIG_BIN",
     "USB_READ_PROGRESS_BIN",
-    "ORANGE_SKIP_BIN",
-    "UFS_SWP_GATE1_BIN",
-    "UFS_SWP_GATE2_BIN",
-    "UFS_SWP_IOCTL_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",

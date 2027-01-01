@@ -15,14 +15,14 @@
 | 固件 profile | `profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml` |
 | 工作槽 / 兜底槽 | `lk_a` / `lk_b` |
 | 槽区路线 | `slot_c/` 单源 C11 SLTX（非 Python 槽） |
-| PR 分支 | `feat/mt6991-slot-c-pr` |
+| 上游基线 | `main`（PR #5 已以 `54c3f47` 并入；旧 `feat/mt6991-slot-c-pr` 已归档） |
 | PR 基线 | 原厂 `lk.img`，10,727,424 B，SHA-256 `db710b7486676c2dadd9ba3abf0c56892b2a06a95ecebc61f6de5ba525983363` |
-| 伪回锁 / 本地构建分支 | `feat/mt6991-slot-c-relock`（与 `feat/mt6991-slot-c` 同源） |
+| 伪回锁 / 本地构建分支 | `feat/mt6991-slot-c-relock`（从最新上游 main 叠加伪回锁 delta 重建；旧 `feat/mt6991-slot-c` 已归档） |
 | 伪回锁基线 | 旧 universal-patched 基线，SHA-256 `808d7311c0c6e3b4b9174c90ad255d42dd309ebae0062096863de5a9b9d7eb8c` |
-| profile 补丁数 | PR 分支 **46** 条；relock 分支 **42** 条 |
-| PR 基线原则 | 不依赖 `lk-universal-patch.py`；Orange Skip 与 UFS SWP 旁路是显式 Forge [[patch]]；锁状态伪回锁补丁不在 PR 分支 |
+| profile 补丁数 | 上游 main **46** 条；relock 分支 **42** 条 |
+| 上游基线原则 | 不依赖 `lk-universal-patch.py`；Orange Skip 与 UFS SWP 旁路是显式 Forge [[patch]]；锁状态伪回锁补丁不在上游分支 |
 
-PR 分支与 relock 分支共享同一套 `slot_c`、镜像补丁生成器、UI 与 P5 RAM 引导代码；区别只在基线镜像与 profile 的补丁/校验元数据。
+上游 main 与 relock 分支共享同一套 `slot_c`、镜像补丁生成器、UI 与 P5 RAM 引导代码；区别只在基线镜像与 profile 的补丁/校验元数据。
 
 ## 2. 当前状态
 

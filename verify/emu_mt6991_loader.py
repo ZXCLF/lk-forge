@@ -146,10 +146,6 @@ from core.mt6991_patches import (
     USB_READ_CALL_BIN,
     USB_READ_ORIG_BIN,
     USB_READ_PROGRESS_BIN,
-    ORANGE_SKIP_BIN,
-    UFS_SWP_GATE1_BIN,
-    UFS_SWP_GATE2_BIN,
-    UFS_SWP_IOCTL_BIN,
 )
 
 try:
@@ -170,7 +166,7 @@ except Exception as exc:  # pragma: no cover
 
 PROFILE = ROOT / "profiles/devices/oneplus/ace-5-ultra/fw/plc110-16.0.8.300.toml"
 BASE_ENV = ("LK_FORGE_MT6991_BASE",)
-DEFAULT_BASE = ROOT / "out/mt6991/base/lk_acc5u_stock.img"
+DEFAULT_BASE = ROOT / "out/mt6991/base/lk_acc5u_universal.img"
 _UI_EXT_OFF = slot_c_ui_ext_off_from_profile(load_profile(PROFILE))
 
 STUB_DRV_VIDEO_INIT = 0x46890
@@ -1461,8 +1457,7 @@ def main() -> int:
     if base_path is None:
         print("SKIP: MT6991 baseline image not present (local-only test)")
         return 0
-    stock = base_path.read_bytes()
-    forged = build_forged(stock)
+    forged = build_forged(base_path.read_bytes())
     prof = load_profile(PROFILE)
     layout = layout_from_profile(prof)
 
@@ -1481,34 +1476,6 @@ def main() -> int:
     body_crc_bad[0x20] ^= 0xFF  # corrupt body after valid header
 
     ok = True
-
-    # 0) PR baseline: pristine stock + retained Orange/UFS patches, no pseudo-relock.
-    retained = (
-        (0x200 + ORANGE_SKIP_BIN, "1f000014"),
-        (0x200 + UFS_SWP_GATE1_BIN, "28008052"),
-        (0x200 + UFS_SWP_GATE2_BIN, "21008052"),
-        (0x200 + UFS_SWP_IOCTL_BIN, "02008052"),
-    )
-    pseudo_spans = (
-        (0x127B4, 4),   # lock_state_check
-        (0x61E40, 4),   # global_state_read
-        (0x64218, 8),   # rpmb_state_read
-        (0x71FE8, 4),   # csel_force
-        (0xD0824, 16),  # state_write_stub
-        (0x2262D8, 8),  # bl2_security_check
-    )
-    retained_ok = all(
-        forged[off:off + 4] == bytes.fromhex(hexv) for off, hexv in retained
-    )
-    pseudo_ok = all(
-        forged[off:off + n] == stock[off:off + n] for off, n in pseudo_spans
-    )
-    passed = retained_ok and pseudo_ok
-    print(
-        f"  [{'PASS' if passed else 'FAIL'}] stock baseline: retained orange/UFS="
-        f"{retained_ok}, pseudo-relock untouched={pseudo_ok}"
-    )
-    ok = ok and passed
 
     def fail_case(name, pol, sltx, expect_memalign=0):
         nonlocal ok
