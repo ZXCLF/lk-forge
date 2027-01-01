@@ -34,6 +34,8 @@ device = "ace-5-ultra"
 model  = "OnePlus Ace 5 Ultra (PLC110)"
 soc    = "mt6991"
 arch   = "arm64"
+# Shown on FBUI footers ("Built by <maintainer>"); port maintainers MUST set this to their name.
+maintainer = "ZXCLF"
 key_scheme = "mt6991"   # Vol-Up=key_pressed(6); Vol-Down=L1 API 0xD0 (vol_down_key_check)
 
 [layout]

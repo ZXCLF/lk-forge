@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.layout import layout_from_profile
+from core.buildinfo import DEFAULT_MAINTAINER
 from core.fbstride import stride_align_from_profile
 from core.keymap import KEY_SCHEME_MT6991, key_scheme_from_profile
 from core.logmap import log_layout_from_profile
@@ -135,6 +136,19 @@ def slot_c_extra_defines(prof: Mapping[str, Any], *, style: str) -> list[str]:
         defines.append("SLOT_LOG_USE_HDR=1")
     if style == "pro":
         defines.append("SLOT_FORCE_CLASSIC=1")
+    # Footer maintainer: from [device].maintainer, fail closed to project default.
+    dev = prof.get("device") if isinstance(prof, Mapping) else None
+    raw_maintainer = dev.get("maintainer") if isinstance(dev, Mapping) else None
+    if raw_maintainer is None:
+        maintainer = DEFAULT_MAINTAINER
+    elif not isinstance(raw_maintainer, str):
+        raise ValueError(f"[device].maintainer must be a string, got {raw_maintainer!r}")
+    else:
+        maintainer = raw_maintainer.strip() or DEFAULT_MAINTAINER
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in maintainer):
+        raise ValueError("[device].maintainer must not contain control characters")
+    c_maintainer = maintainer.replace("\\", "\\\\").replace('"', '\\"')
+    defines.append(f'SLOT_MAINTAINER="{c_maintainer}"')
     return defines
 
 

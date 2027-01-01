@@ -1518,7 +1518,7 @@ static __attribute__((noinline)) void amb_draw_key_hint(const AmbCtx *c, const c
 }
 
 static __attribute__((noinline)) void amb_draw_signature(const AmbCtx *c, int32_t cx, int32_t cy, int is_crash) {
-    static const char sig[] = "Designed by MengWanYu";
+    static const char sig[] = "Designed by " SLOT_MAINTAINER;
     uint32_t tw = amb_measure_text(c, sig, AMB_FN_DESC_22);
     int32_t x = cx - (int32_t)((tw + 34u) >> 1);
     amb_draw_text_vc(c, sig, x, cy, AMB_FN_DESC_22, is_crash ? 0xFF906A70u : 0xFF7686A2u);
