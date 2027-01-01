@@ -19,6 +19,8 @@ vendor = "vivo"
 device = "iqoo-z8"
 model  = "iQOO Z8"
 soc    = "MT6896"
+# Shown on FBUI footers ("Built by <maintainer>") so ports stay distinguishable.
+maintainer = "MengWanYu"
 
 [screen]
 width       = 1080

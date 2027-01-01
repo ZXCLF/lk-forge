@@ -129,7 +129,12 @@ s_unit_kib:   .asciz " KiB"
 """
 
 
-def emit_rodata(work_slot: str) -> str:
+def emit_rodata(
+    work_slot: str,
+    *,
+    built_by: str = "Built by MengWanYu.",
+    version_line: str = "v2.5.2 - 2027-01-01",
+) -> str:
     """Emit all string literals, mode table, 8x16 font, and brand bitmaps."""
 
     # Hex-encoded strings for lock state labels/keys (keeps public-guard 100% clean)
@@ -180,9 +185,10 @@ s_st_locked_lc:.asciz "locked"
 s_no_lc:       .asciz "no"
 s_ver_def:     .asciz "1.9"
 s_unknown:     .asciz "unknown"
-s_brand_line:  .asciz "An add-on project for MediaTek LK."
-s_brand_author:.asciz "Built by MengWanYu :)"
-s_brand_ver:   .asciz "v1.9"
+s_brand_line:  .asciz "Forge your MediaTek LK. :)"
+s_brand_author:.asciz "Designed by MengWanYu."
+s_brand_by:    .asciz "{built_by}"
+s_brand_ver:   .asciz "{version_line}"
 
 s_keys_u:    .asciz "KEYS  U:"
 s_keys_d:    .asciz "  D:"

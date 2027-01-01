@@ -33,3 +33,5 @@ __pycache__/
 *.id2
 *.nam
 *.til
+
+verify/_footer_previews/

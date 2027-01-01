@@ -64,6 +64,7 @@ from core.fbui_pro_parts import (
     FbuiProSymbols,
     SymbolConfigError,
     db_blob as _db_blob,
+    clamp_footer_built_by,
     emit_early_events,
     emit_entry_and_event_loop,
     emit_fb_boot,
@@ -75,6 +76,7 @@ from core.fbui_pro_parts import (
     resolve_fbui_symbols,
 )
 from core.bdevmap import BDEV_LAYOUT_Z8, BdevHookLayout, validate_bdev_hook_layout
+from core.buildinfo import DEFAULT_MAINTAINER, version_line_ascii
 from core.fbui_remote import emit_remote_command_handler
 from core.logmap import LOG_LAYOUT_Z8, LogHeaderLayout, validate_log_header_layout
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
@@ -114,6 +116,9 @@ def build_fbui_pro_module(
     defer_stage_map: bool = False,
     expdb_ring_off: int = 0x7E00000,
     expdb_ring_size: int = 0x200000,
+    *,
+    maintainer: str = DEFAULT_MAINTAINER,
+    version_line: str | None = None,
 ) -> bytes:
     """Assemble the full PIC 8x16 ABL fbui + first-screen logo overlay + ticket handler.
 
@@ -140,6 +145,9 @@ def build_fbui_pro_module(
         raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
     if not isinstance(defer_stage_map, bool):
         raise ValueError(f"invalid defer_stage_map: {defer_stage_map!r}")
+    maintainer = maintainer.strip() or DEFAULT_MAINTAINER
+    vline = (version_line or "").strip() or version_line_ascii()
+    built_by = clamp_footer_built_by(f"Built by {maintainer}.")
 
     # Stack frame layout (0x340 bytes):
     #   +0x00..+0x5F  saved x29..x30, x19..x28
@@ -176,9 +184,16 @@ def build_fbui_pro_module(
             emit_uefi_launch(syms),
             emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),
             emit_early_events(policy_off=policy_off),
-            emit_menu_ui(policy_off=policy_off, log_size_off=log_layout.size_off, log_start_off=log_layout.start_off, log_len_off=log_layout.len_off),
+            emit_menu_ui(
+                policy_off=policy_off,
+                log_size_off=log_layout.size_off,
+                log_start_off=log_layout.start_off,
+                log_len_off=log_layout.len_off,
+                built_by=built_by,
+                version_line=vline,
+            ),
             emit_gfx_primitives(),
-            emit_rodata(work_slot),
+            emit_rodata(work_slot, built_by=built_by, version_line=vline),
         )
     )
     enc, _cnt = _KS.asm(src, 0)

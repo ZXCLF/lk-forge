@@ -34,6 +34,8 @@ vendor = "vivo"
 device = "y7s"
 model  = "vivo Y7s"
 soc    = "MT6768"
+# Shown on FBUI footers ("Built by <maintainer>") so ports stay distinguishable.
+maintainer = "MengWanYu"
 
 [screen]
 width       = 1080

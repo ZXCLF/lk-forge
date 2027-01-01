@@ -2107,7 +2107,7 @@ adkh_tc_g2:
 
 // ============================================================================
 // amb_draw_signature(w0=cx_or_right, w1=cy, w2=flags)
-// Draws "Designed by MengWanYu" + GitHub Octocat on the RIGHT.
+// Draws GitHub Octocat on the LEFT + "Designed by MengWanYu" + version/maintainer tail.
 // flags: bit0=crimson, bit1=right_aligned
 // ============================================================================
 amb_draw_signature:
@@ -2121,8 +2121,16 @@ amb_draw_signature:
     adr x0, as_sig
     mov w1, #{FN_DESC_22}
     bl amb_measure_text
-    mov w28, w0                        // tw
-    add w9, w28, #34                   // total_w = tw + 10 + 24
+    mov w28, w0                        // tw_sig
+
+    adr x0, as_sig_tail
+    mov w1, #{FN_DESC_22}
+    bl amb_measure_text
+    str w0, [sp, #0x38]                // tw_tail
+
+    // total_w = 24 (octocat) + 10 + tw_sig + 6 + tw_tail
+    add w9, w28, w0
+    add w9, w9, #40
 
     tbnz w27, #1, adsg_right
     sub w14, w25, w9, lsr #1
@@ -2131,8 +2139,22 @@ adsg_right:
     sub w14, w25, w9
 adsg_go:
     str w14, [sp, #0x30]
-    adr x0, as_sig
+
+    // GitHub Octocat on the LEFT
     mov w1, w14
+    mov w2, w26
+    tbnz w27, #0, adsg_gh_r
+    mov w0, #{SP_GITHUB_BLUE}
+    b adsg_gh_go
+adsg_gh_r:
+    mov w0, #{SP_GITHUB_RED}
+adsg_gh_go:
+    bl amb_blit_sprite
+
+    // "Designed by MengWanYu" right after the octocat
+    ldr w14, [sp, #0x30]
+    add w1, w14, #34                   // x0 + 24 + 10
+    adr x0, as_sig
     mov w2, w26
     mov w3, #{FN_DESC_22}
     tbnz w27, #0, adsg_cr
@@ -2145,17 +2167,16 @@ adsg_cr:
 adsg_tx:
     bl amb_draw_text_vc
 
+    // Tail: " | v2.5.2 | 2027-01-01 | Built by <maintainer>" (dim slate, UTF-8 via db_blob)
     ldr w14, [sp, #0x30]
-    add w1, w14, w28
-    add w1, w1, #22                    // gap 10 + half(24)
+    add w1, w14, #40
+    add w1, w1, w28                    // x0 + 24 + 10 + tw_sig + 6
+    adr x0, as_sig_tail
     mov w2, w26
-    tbnz w27, #0, adsg_gh_r
-    mov w0, #{SP_GITHUB_BLUE}
-    b adsg_gh_go
-adsg_gh_r:
-    mov w0, #{SP_GITHUB_RED}
-adsg_gh_go:
-    bl amb_blit_sprite
+    mov w3, #{FN_DESC_22}
+    movz w4, #0x685E                   // (94,104,126)
+    movk w4, #0xFF7E, lsl #16
+    bl amb_draw_text_vc
 
     ldp x27, x28, [sp, #0x20]
     ldp x25, x26, [sp, #0x10]

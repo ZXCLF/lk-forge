@@ -19,8 +19,39 @@ from core.fbui_pro_parts.symbols import (
 )
 
 
-def emit_menu_ui(policy_off: int = 0x7F0000, log_size_off: int = 0x18, log_start_off: int = 0x48, log_len_off: int = 0x4C) -> str:
+FOOTER_ROW_B_SEG2 = "Forge your MediaTek LK. :)"
+FOOTER_RIGHT_MARGIN = 16
+FOOTER_SCREEN_W = 1080
+
+
+def clamp_footer_built_by(built_by: str) -> str:
+    """Clamp the Row B maintainer segment so it never clips past the right margin.
+
+    Row B x-layout: 24 + tagline(16px/char) + 16 + maintainer; the maintainer
+    segment must end before FOOTER_SCREEN_W - FOOTER_RIGHT_MARGIN on the 1080p
+    canvas the footer already assumes. Long maintainer names truncate with '.'.
+    """
+    seg2_x = 24 + len(FOOTER_ROW_B_SEG2) * 16 + 16
+    max_chars = (FOOTER_SCREEN_W - FOOTER_RIGHT_MARGIN - seg2_x) // 16
+    if len(built_by) <= max_chars:
+        return built_by
+    return built_by[: max(1, max_chars - 1)].rstrip() + "."
+
+
+def emit_menu_ui(
+    policy_off: int = 0x7F0000,
+    log_size_off: int = 0x18,
+    log_start_off: int = 0x48,
+    log_len_off: int = 0x4C,
+    *,
+    built_by: str = "Built by MengWanYu.",
+    version_line: str = "v2.5.2 - 2027-01-01",
+) -> str:
     """Emit flash metadata loader, ABL screen/banner/dialog/log renderers, and flush_screen."""
+    # Row A "Designed by" x-offset: right of the version line (16px/char, 16px gap).
+    # Row B maintainer x-offset: after the amber tagline (16px/char, 16px gap).
+    _DES_X = 24 + LOGO_W + 18 + WORD_W + 12 + len(version_line) * 16 + 16
+    _BUILT_X = len(FOOTER_ROW_B_SEG2) * 16 + 16
     return f"""
 // ============================================================================
 // load_flash_meta: reads misc@0x800 -> [sp_parent+#0x60], POLICY -> [+#0x80]
@@ -269,8 +300,8 @@ dkc_ret:
 
 // ============================================================================
 // draw_brand_footer: approved ABL footer at bottom (top = H - 230)
-//   Line 1: "An add-on project for MediaTek LK.  Built by MengWanYu :)"
-//   Line 2: [88x88 chip-hammer logo] [228x62 Impact LK-Forge] v1.9
+//   Row A (y=top):    [88x88 logo] [228x62 LK-Forge wordmark] version + "Designed by MengWanYu."
+//   Row B (y=top+108): "Forge your MediaTek LK. :)" (amber) + "Built by <m>." (light)
 // ============================================================================
 draw_brand_footer:
     stp x29, x30, [sp, #-0x30]!
@@ -280,27 +311,9 @@ draw_brand_footer:
     b.lo dbf_ret
     sub w25, w23, w8                   // w25 = top (2158 on 2388p, 2170 on 2400p)
 
-    // Credit line (scale=2, y=top)
+    // Row A: 88x88 chip-hammer logo (x=24, y=top, cyan #7DE3FF)
     mov w0, #24
     mov w1, w25
-    mov w2, #2
-    movz w3, #0xE8F0
-    movk w3, #0xFFE2, lsl #16          // #E2E8F0 crisp light
-    adr x4, s_brand_line
-    bl draw_ascii
-
-    mov w0, #600
-    mov w1, w25
-    mov w2, #2
-    movz w3, #0xA3B8
-    movk w3, #0xFF94, lsl #16          // #94A3B8 slate
-    adr x4, s_brand_author
-    bl draw_ascii
-
-    // 88x88 chip-hammer logo (x=24, y=top+48, cyan #7DE3FF)
-    add w26, w25, #48                  // w26 = mark_y
-    mov w0, #24
-    mov w1, w26
     mov w2, #{LOGO_W}
     mov w3, #{LOGO_H}
     movz w4, #0xE3FF
@@ -308,9 +321,9 @@ draw_brand_footer:
     adr x5, brand_logo_1bpp
     bl draw_1bpp
 
-    // 228x62 Impact LK-Forge wordmark (x=130, y=mark_y+13, cyan #7DE3FF)
+    // 228x62 Impact LK-Forge wordmark (x=130, y=top+13, cyan #7DE3FF)
     mov w0, #{24 + LOGO_W + 18}
-    add w1, w26, #{(LOGO_H - WORD_H) // 2}
+    add w1, w25, #{(LOGO_H - WORD_H) // 2}
     mov w2, #{WORD_W}
     mov w3, #{WORD_H}
     movz w4, #0xE3FF
@@ -318,13 +331,40 @@ draw_brand_footer:
     adr x5, brand_word_1bpp
     bl draw_1bpp
 
-    // Version "v1.9" beside bottom-right of wordmark (x=370, y=mark_y+13+62-34 = mark_y+41)
+    // Version beside the wordmark, bottom-aligned against it (x=370, y=top+41)
     mov w0, #{24 + LOGO_W + 18 + WORD_W + 12}
-    add w1, w26, #{(LOGO_H - WORD_H) // 2 + WORD_H - 34}
+    add w1, w25, #{(LOGO_H - WORD_H) // 2 + WORD_H - 34}
     mov w2, #2
     movz w3, #0xE3FF
-    movk w3, #0xFF7D, lsl #16
+    movk w3, #0xFF7D, lsl #16          // #7DE3FF cyan
     adr x4, s_brand_ver
+    bl draw_ascii
+
+    // "Designed by MengWanYu." right of the date (same baseline as the version)
+    mov w0, #{_DES_X}
+    add w1, w25, #{(LOGO_H - WORD_H) // 2 + WORD_H - 34}
+    mov w2, #2
+    movz w3, #0xE8F0
+    movk w3, #0xFFE2, lsl #16          // #E2E8F0 crisp light
+    adr x4, s_brand_author
+    bl draw_ascii
+
+    // Row B (y=top+108): amber tagline + light maintainer
+    add w26, w25, #108
+    mov w0, #24
+    mov w1, w26
+    mov w2, #2
+    movz w3, #0xD54F
+    movk w3, #0xFFFF, lsl #16          // #FFD54F amber
+    adr x4, s_brand_line
+    bl draw_ascii
+
+    mov w0, #{24 + _BUILT_X}
+    mov w1, w26
+    mov w2, #2
+    movz w3, #0xE8F0
+    movk w3, #0xFFE2, lsl #16          // #E2E8F0 crisp light
+    adr x4, s_brand_by
     bl draw_ascii
 
 dbf_ret:

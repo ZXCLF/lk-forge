@@ -7,7 +7,7 @@ from core.fbui_pro_parts.early_events import emit_early_events
 from core.fbui_pro_parts.event_loop import emit_entry_and_event_loop
 from core.fbui_pro_parts.fb_boot import emit_fb_boot
 from core.fbui_pro_parts.gfx import emit_gfx_primitives
-from core.fbui_pro_parts.menu_ui import emit_menu_ui
+from core.fbui_pro_parts.menu_ui import clamp_footer_built_by, emit_menu_ui
 from core.fbui_pro_parts.rodata import emit_classic_cfg_rodata, emit_rodata
 from core.fbui_pro_parts.symbols import (
     API_BIO_CLOSE,
@@ -88,6 +88,7 @@ __all__ = [
     "emit_entry_and_event_loop",
     "emit_fb_boot",
     "emit_gfx_primitives",
+    "clamp_footer_built_by",
     "emit_menu_ui",
     "emit_classic_cfg_rodata",
     "emit_rodata",

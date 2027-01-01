@@ -54,6 +54,7 @@ def load_device_info_from_profile(profile_path: Path | None = None) -> dict[str,
     model = DEFAULT_DEVICE_MODEL
     soc = DEFAULT_DEVICE_SOC
     asset_off = AMBIENT_ASSET_OFF
+    maintainer = ""
     if profile_path is not None and profile_path.is_file():
         prof = load_profile(profile_path)
         dev = prof.get("device") or {}
@@ -62,9 +63,11 @@ def load_device_info_from_profile(profile_path: Path | None = None) -> dict[str,
                 model = str(dev["model"]).strip()
             if dev.get("soc"):
                 soc = str(dev["soc"]).strip()
+            if dev.get("maintainer"):
+                maintainer = str(dev["maintainer"]).strip()
             if "ambient_asset_off" in dev and dev["ambient_asset_off"] is not None:
                 asset_off = validate_ambient_asset_off(int(dev["ambient_asset_off"]))
-    return {"model": model, "soc": soc, "ambient_asset_off": asset_off}
+    return {"model": model, "soc": soc, "ambient_asset_off": asset_off, "maintainer": maintainer}
 
 # Sprite IDs (must match scripts/bake_ambient_assets.py SPRITE_NAMES)
 SP_AVATAR_68 = 0
@@ -180,6 +183,9 @@ def emit_ambient_rodata(
     *,
     device_model: str = DEFAULT_DEVICE_MODEL,
     device_soc: str = DEFAULT_DEVICE_SOC,
+    built_by: str = "Built by MengWanYu.",
+    version_line: str = "v2.5.2 · 2027-01-01",
+    version_line_ascii: str = "v2.5.2 - 2027-01-01",
 ) -> str:
     """Emit Classic ABL shared rodata + Ambient UTF-8 strings (AMBA v2 lives externally on work_slot)."""
     model_txt = (device_model or DEFAULT_DEVICE_MODEL).strip() or DEFAULT_DEVICE_MODEL
@@ -247,6 +253,7 @@ def emit_ambient_rodata(
         ("as_kh_mod_ok",   "电源键确认"),
         ("as_kh_back",     "按电源键或双音量键返回工具菜单"),
         ("as_sig",         "Designed by MengWanYu"),
+        ("as_sig_tail",    f" · {version_line} · {built_by}"),
         # Submenu 1: Tools & Settings
         ("as_t_crumb",     "Fastboot  /  工具与设置"),
         ("as_t_title",     "工具与设置"),
@@ -410,9 +417,10 @@ s_st_locked_lc:.asciz "locked"
 s_no_lc:       .asciz "no"
 s_ver_def:     .asciz "1.9"
 s_unknown:     .asciz "unknown"
-s_brand_line:  .asciz "An add-on project for MediaTek LK."
-s_brand_author:.asciz "Built by MengWanYu :)"
-s_brand_ver:   .asciz "v1.9"
+s_brand_line:  .asciz "Forge your MediaTek LK. :)"
+s_brand_author:.asciz "Designed by MengWanYu."
+s_brand_by:    .asciz "{built_by}"
+s_brand_ver:   .asciz "{version_line_ascii}"
 
 s_keys_u:    .asciz "KEYS  U:"
 s_keys_d:    .asciz "  D:"

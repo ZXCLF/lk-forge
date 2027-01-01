@@ -44,6 +44,7 @@ from core.fbui_ambient_parts import (
 )
 from core.fbui_pro_parts import (
     FbuiProSymbols,
+    clamp_footer_built_by,
     emit_fb_boot,
     emit_gfx_primitives,
     emit_menu_ui,
@@ -51,6 +52,7 @@ from core.fbui_pro_parts import (
     resolve_fbui_symbols,
 )
 from core.bdevmap import BDEV_LAYOUT_Z8, BdevHookLayout, validate_bdev_hook_layout
+from core.buildinfo import DEFAULT_MAINTAINER, version_line_ascii, version_line_utf8
 from core.logmap import LOG_LAYOUT_Z8, LogHeaderLayout, validate_log_header_layout
 from core.slot_policy import DEFAULT_WORK_SLOT, normalize_slot
 from core.slotfmt import SLTX_MAX_BODY
@@ -79,6 +81,7 @@ def build_fbui_ambient_module(
     defer_stage_map: bool = False,
     expdb_ring_off: int = 0x7E00000,
     expdb_ring_size: int = 0x200000,
+    maintainer: str = DEFAULT_MAINTAINER,
 ) -> bytes:
     """Assemble the unified Ambient + Classic fallback PIC ARM64 SLTX module."""
     work_slot = normalize_slot(work_slot)
@@ -90,10 +93,14 @@ def build_fbui_ambient_module(
         raise ValueError(f"unsupported mblock_align: {mblock_align!r}")
     if not isinstance(defer_stage_map, bool):
         raise ValueError(f"invalid defer_stage_map: {defer_stage_map!r}")
+    built_by = clamp_footer_built_by(f"Built by {maintainer.strip() or DEFAULT_MAINTAINER}.")
     rodata_asm = emit_ambient_rodata(
         work_slot,
         device_model=device_model,
         device_soc=device_soc,
+        built_by=built_by,
+        version_line=version_line_utf8(),
+        version_line_ascii=version_line_ascii(),
     )
 
     src = "".join(
@@ -118,7 +125,11 @@ def build_fbui_ambient_module(
             emit_fb_boot(syms, work_slot, bdev_read_off=bdev_layout.read_off, bdev_read_block_off=bdev_layout.read_block_off, mblock_align=mblock_align, defer_stage_map=defer_stage_map),
             emit_ambient_screens(log_start_off=log_layout.start_off, log_len_off=log_layout.len_off),
             emit_ambient_gfx(),
-            emit_menu_ui(policy_off=policy_off),
+            emit_menu_ui(
+                policy_off=policy_off,
+                built_by=built_by,
+                version_line=version_line_ascii(),
+            ),
             emit_gfx_primitives(),
             rodata_asm,
         )

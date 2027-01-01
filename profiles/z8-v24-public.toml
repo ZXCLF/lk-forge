@@ -24,6 +24,8 @@ write_guard = true
 # Optional display metadata injected into Ambient FBUI (runtime getvar("product") overrides model when present).
 model = "iQOO Z8"
 soc   = "MT6896"
+# Shown on FBUI footers ("Built by <maintainer>") so ports stay distinguishable.
+maintainer = "MengWanYu"
 
 [image]
 sha256       = "d44c469afa34197839131039f6fe9a7d59c74079e1054c5de20cf2b640e35a24"

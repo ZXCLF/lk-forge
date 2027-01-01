@@ -24,6 +24,7 @@ from pathlib import Path
 
 from keystone import KS_ARCH_ARM64, KS_MODE_LITTLE_ENDIAN, Ks
 
+from core.buildinfo import DEFAULT_MAINTAINER, forge_build_date, forge_version
 from core.policy import POLICY_DEFAULT_OFF
 from core.slot_policy import DEFAULT_WORK_SLOT, load_merged_profile, normalize_slot
 from core.slotfmt import SLOT_SAFE_MAX_END, SLOT_SAFE_MIN_OFF, SLTX_DEFAULT_OFF
@@ -1574,29 +1575,33 @@ _FONT_ABL: dict[str, tuple[int, ...]] = {
     "z": (0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F),
 }
 
-ABL_DEFAULT_LINES: list[tuple[int, int, int, int, str]] = [
-    # (x, y, scale, argb_color, text)
-    (24, 148, 15, 0xFF00FF00, "START"),
-    (24, 384, 4,  0xFFFFFFFF, "Press volume key to select, and press power"),
-    (24, 432, 4,  0xFFFFFFFF, "key to select"),
-    (24, 576, 4,  0xFFFF0000, "Fastboot Mode"),
-    (24, 634, 4,  0xFFFFFFFF, "PRODUCT_NAME - iQOO Z8(PD2314)"),
-    (24, 692, 4,  0xFFFFFFFF, "BOOTLOADER VERSION - lk-forge v2.2"),
-    (24, 750, 4,  0xFF00BCD4, "ACTIVE SLOT - B (M3 TWO-ZONE)"),
-    (24, 808, 4,  0xFFFFFFFF, "BASEBAND VERSION - unknown"),
-    (24, 866, 4,  0xFFFFFFFF, "SECURE BOOT - yes"),
-    (24, 924, 4,  0xFFFFFFFF, "Builder - CoolAPK_MengWanYu"),
-    (24, 982, 4,  0xFF00E676, "DEVICE STATE - lk-forge ready"),
-]
+def abl_default_lines(maintainer: str = DEFAULT_MAINTAINER) -> list[tuple[int, int, int, int, str]]:
+    """Data-driven default ABL screen lines, versioned via core.buildinfo (deterministic)."""
+    who = maintainer.strip() or DEFAULT_MAINTAINER
+    return [
+        # (x, y, scale, argb_color, text)
+        (24, 148, 15, 0xFF00FF00, "START"),
+        (24, 384, 4,  0xFFFFFFFF, "Press volume key to select, and press power"),
+        (24, 432, 4,  0xFFFFFFFF, "key to select"),
+        (24, 576, 4,  0xFFFF0000, "Fastboot Mode"),
+        (24, 634, 4,  0xFFFFFFFF, "PRODUCT_NAME - iQOO Z8(PD2314)"),
+        (24, 692, 4,  0xFFFFFFFF, f"BOOTLOADER VERSION - lk-forge v{forge_version()}"),
+        (24, 750, 4,  0xFFFFFFFF, f"BUILD DATE - {forge_build_date()}"),
+        (24, 808, 4,  0xFF00BCD4, "ACTIVE SLOT - B (M3 TWO-ZONE)"),
+        (24, 866, 4,  0xFFFFFFFF, "SECURE BOOT - yes"),
+        (24, 924, 4,  0xFFFFFFFF, f"Built by {who}."),
+        (24, 982, 4,  0xFF00E676, "DEVICE STATE - lk-forge ready"),
+    ]
 
 
 def build_fbui_abl_module(
     lines: list[tuple[int, int, int, int, str]] | None = None,
     rule_color: int = 0xFF00FF00,
     stride_align_px: int = 32,
+    maintainer: str = DEFAULT_MAINTAINER,
 ) -> bytes:
     """Build classic Android ABL Fastboot START-style PIC slot module (data-table driven)."""
-    items = lines if lines is not None else ABL_DEFAULT_LINES
+    items = lines if lines is not None else abl_default_lines(maintainer)
     order = list(_FONT_ABL.keys())
     idx_map = {ch: i for i, ch in enumerate(order)}
     font_blob = b"".join(bytes(_FONT_ABL[ch]) for ch in order)

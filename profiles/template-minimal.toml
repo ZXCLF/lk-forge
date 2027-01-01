@@ -25,6 +25,8 @@ vendor = "UNKNOWN"
 device = "UNKNOWN"
 model  = "UNKNOWN Device"
 soc    = "UNKNOWN"
+# Shown on FBUI footers ("Built by <maintainer>"); port maintainers MUST set this to their name.
+maintainer = "MengWanYu"
 
 [screen]
 width       = 1080
