@@ -30,6 +30,7 @@
 #include "abl_fbui.h"
 #include "ambient_fbui.h"
 #include "slot_ramboot.h"
+#include "fb_boot.h"
 
 #define FBBOOT_MAX_SIZE (128u * 1024u * 1024u)
 
@@ -158,7 +159,7 @@ static uint32_t handle_boot_banner(const L1ApiTable *api, uintptr_t arg) {
     return amb_on_boot_banner(api, (SlotUiExt *)arg);
 }
 
-static uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
+static __attribute__((unused)) uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootArgs *args) {
     if (!args || !args->dl_base || args->dl_size < 0x100u || args->dl_size > FBBOOT_MAX_SIZE) {
         fail_reason(api, "c-slot:bad-args");
         return 0u;
@@ -210,24 +211,28 @@ static uint32_t handle_fastboot_boot(const L1ApiTable *api, const FastbootBootAr
     }
     return 1u;
 #else
+#if SLOT_RAMBOOT && defined(__aarch64__)
+    /* MT6991 UEFI/EFI1 handover stays fail-closed until the board layout is settled. */
     if (is_efi) {
         fail_reason(api, "c-slot:efi-unsupported");
         return 0u;
     }
+#endif
     if (!api->memalign) {
         fail_reason(api, "c-slot:no-memalign");
         return 0u;
     }
-    slot_draw_handoff_screen(api, LK_HANDOFF_RAM_BOOT, (uint32_t)args->dl_size, 1u);
+    uint32_t ho_kind = is_android ? LK_HANDOFF_RAM_BOOT : LK_HANDOFF_UEFI;
+    slot_draw_handoff_screen(api, ho_kind, (uint32_t)args->dl_size, 1u);
     uint8_t *buf = (uint8_t *)api->memalign(0x1000u, (size_t)args->dl_size);
     if (!buf) {
         fail_reason(api, "c-slot:oom");
         return 0u;
     }
     byte_copy(buf, src, (size_t)args->dl_size);
-    slot_draw_handoff_screen(api, LK_HANDOFF_RAM_BOOT, (uint32_t)args->dl_size, 2u);
+    slot_draw_handoff_screen(api, ho_kind, (uint32_t)args->dl_size, 2u);
     if (api->info) {
-        api->info("C-SLOT:FBBOOT_OK");
+        api->info(is_android ? "C-SLOT:FBBOOT_OK" : "C-SLOT:FBBOOT_EFI_OK");
     }
     return 1u;
 #endif
@@ -407,7 +412,12 @@ uint32_t slot_entry(void *base, uint32_t len, const L1ApiTable *api,
         case EVT_BOOT_BANNER:
             return handle_boot_banner(api, arg);
         case EVT_FASTBOOT_BOOT:
+#if defined(LK_FORGE_FB_BOOT_SYMS)
+            /* Full Z8-class staging: mblock + VMM + AVB preloaded hook + EFI1 mailbox. */
+            return fb_boot_handle(api, (uintptr_t)base, (const FastbootBootArgs *)arg);
+#else
             return handle_fastboot_boot(api, (const FastbootBootArgs *)arg);
+#endif
         case EVT_ISSUE_TICKET:
             return handle_issue_ticket(api, arg);
         case EVT_REMOTE_CMD:

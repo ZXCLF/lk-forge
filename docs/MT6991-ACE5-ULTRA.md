@@ -251,8 +251,9 @@ MT6991 真机踩过的坑（当前均已修复/保留）：
 - `SLOT_UI_VSCALE=1` 按 1272x2800 缩放；`SLOT_BANNER_TOP_PAD`（profile `banner_top_pad=0x60`）把锁徽标/模式 pill 下移避开中置挖孔；`SLOT_AB_UI=1` 启用 `misc@0x800` 的 BCAB 动态 `tries/7` 与 A/B 切换；`SLOT_RAMBOOT=1` 只对 MT6991 profile 启用。
 - P4 的 A/B “重置重试次数 / 切换活动槽位”通过工具页确认框执行，写入 `misc@0x800` 并重算 CRC；主界面/工具页/崩溃页显示真实值。
 - **首次绘制兜底**：MT6991 的部分启动路径不会执行到 `EVT_FASTBOOT_LOGO`；Aurora 原本依靠 tick 的资产懒加载路径完成首次绘制，而 `SLOT_FORCE_CLASSIC` 的 `pro` 构建没有该兜底，导致启动后 `ui->drawn & 0xF == 0`、整屏为空，按音量键只重绘模式横幅。现已统一在 `amb_on_fastboot_tick()` 中检测 `drawn` 模式位为 0 时调用一次 `amb_on_fastboot_logo()` 完成整屏首次绘制；`EVT_FASTBOOT_LOGO` 正常执行时不会重复绘制。该修复已通过 pro 热更新在真机确认。
-- 构建产物（当前）：ambient SLTX `62,404 B`，pro SLTX `26,688 B`，AMBA v2 `563,876 B`；ambient 距 64 KiB 上限仍有余量。
-- C 槽 footer 的 maintainer 来自 profile `[device].maintainer`（由 `core/slot_c_build.py` 注入 `SLOT_MAINTAINER`；未填写时回退 `MengWanYu`）。Classic 显示 `Built by <maintainer> :)`，Aurora 显示 `Designed by <maintainer>`。
+- 构建产物（当前）：ambient SLTX `62,684 B`，pro SLTX `26,836 B`，AMBA v2 `563,876 B`；ambient 距 64 KiB 上限仍有余量。
+- C 槽 footer 已对齐上游版本化归因：`Designed by MengWanYu` 固定为项目作者，profile `[device].maintainer`（由 `core/slot_c_build.py` 注入 `ABL_VERSION_LINE` / `ABL_BUILT_BY` / `AMB_SIG_TAIL`，未填写回退 `MengWanYu`）只出现在 `Built by <maintainer>.`；Classic 显示版本行 + Designed-by + 维护者，Aurora 显示版本/maintainer 尾部。
+- **双 RAM boot 路径**：上游 `fb_boot.h`（`LK_FORGE_FB_BOOT_SYMS`）用于 Z8 等 profile 全量符号路径；MT6991 保留 `slot_ramboot.h` + `L1ApiExtV2` 路径（bdev 偏移 `0x70/0x78`、mblock 对齐 `0x10000`、deferred map），因为上游 `fb_boot.h` 当前硬编码 Z8 的 `0x68/0x70` 与 `0x1000`。
 - 上游 2.5.2 的 `slot_c` 编译缓存必须把 `extra_defines` 纳入 key（本分支已修），否则 `pro` 会复用 `ambient` 的缓存产物。
 
 ### 6.4 `fastboot fetch` / expdb / 远程诊断

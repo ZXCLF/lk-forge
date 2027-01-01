@@ -22,11 +22,6 @@
 #include "lk_l1_api.h"
 #include "fbui_assets.h"
 
-/* Footer maintainer name, injected by core/slot_c_build.py from [device].maintainer. */
-#ifndef SLOT_MAINTAINER
-#define SLOT_MAINTAINER "MengWanYu"
-#endif
-
 /* Platform GraphicDevice field offsets and row-pitch alignment (legacy defaults).
  * SLOT_GD_FRAME_OFF=-1 skips the GD frame word and relies on api->fbbase_ptr. */
 #ifndef SLOT_GD_FRAME_OFF
@@ -115,6 +110,23 @@ _Static_assert((SLOT_STRIDE_ALIGN_PX & (SLOT_STRIDE_ALIGN_PX - 1u)) == 0u,
 #define ABL_COL_LOG_SAGE 0xFF7FA896u
 #define ABL_COL_LOG_WARN 0xFFFACC15u
 #define ABL_COL_LOG_ERR  0xFFF87171u
+#define ABL_COL_LIGHT    0xFFE2E8F0u
+#define ABL_COL_AMBER_TX 0xFFFFD54Fu
+
+/* ---------------------------------------------------------------------------
+ * Versioned branding (single source of truth: core/buildinfo.py + profile
+ * [device] maintainer; build_slot_c.py injects these as -D overrides so the
+ * emitted bytes stay deterministic and per-device distinguishable).
+ * ------------------------------------------------------------------------- */
+#ifndef ABL_VERSION_LINE
+#define ABL_VERSION_LINE "v2.5.2 - 2027-01-01"
+#endif
+#ifndef ABL_BUILT_BY
+#define ABL_BUILT_BY "Built by MengWanYu."
+#endif
+#ifndef ABL_TAGLINE
+#define ABL_TAGLINE "Forge your MediaTek LK. :)"
+#endif
 
 typedef struct {
     volatile uint32_t *fb;
@@ -423,6 +435,16 @@ static void abl_draw_ascii_n(const AblFb *f, uint32_t x, uint32_t y, uint32_t sc
 static void abl_draw_ascii(const AblFb *f, uint32_t x, uint32_t y, uint32_t scale,
                            uint32_t col, const char *s) {
     abl_draw_ascii_n(f, x, y, scale, col, s, 96u);
+}
+
+static uint32_t abl_strlen(const char *s) {
+    uint32_t n = 0u;
+    if (s) {
+        while (s[n]) {
+            n++;
+        }
+    }
+    return n;
 }
 
 static void abl_flush(const L1ApiTable *api, const AblFb *f) {
@@ -781,17 +803,26 @@ static void abl_draw_brand_footer(const AblFb *f) {
         return;
     }
     uint32_t top = f->h - 230u;
-    abl_draw_ascii(f, 24u, top, 2u, 0xFFE2E8F0u, "An add-on project for MediaTek LK.");
+    /* Row A: 88x88 chip-hammer logo + LK-Forge wordmark + version + Designed-by */
+    abl_draw_1bpp(f, 24u, top, FBUI_LOGO_W, FBUI_LOGO_H, ABL_COL_CYAN, FBUI_LOGO_1BPP);
+    uint32_t wm_y = top + (FBUI_LOGO_H - FBUI_WORD_H) / 2u;
+    abl_draw_1bpp(f, 24u + FBUI_LOGO_W + 18u, wm_y,
+                 FBUI_WORD_W, FBUI_WORD_H, ABL_COL_CYAN, FBUI_WORD_1BPP);
+    uint32_t vx = 24u + FBUI_LOGO_W + 18u + FBUI_WORD_W + 12u;
+    uint32_t vy = wm_y + FBUI_WORD_H - 34u;
+    abl_draw_ascii(f, vx, vy, 2u, ABL_COL_CYAN, ABL_VERSION_LINE);
     if (f->w >= 960u) {
-        abl_draw_ascii(f, 600u, top, 2u, ABL_COL_SLATE, "Built by " SLOT_MAINTAINER " :)");
+        abl_draw_ascii(f, vx + abl_strlen(ABL_VERSION_LINE) * 16u + 16u, vy, 2u,
+                       ABL_COL_LIGHT, "Designed by MengWanYu.");
     }
-    uint32_t mark_y = top + 48u;
-    abl_draw_1bpp(f, 24u, mark_y, FBUI_LOGO_W, FBUI_LOGO_H, ABL_COL_CYAN, FBUI_LOGO_1BPP);
-    abl_draw_1bpp(f, 24u + FBUI_LOGO_W + 18u, mark_y + (FBUI_LOGO_H - FBUI_WORD_H) / 2u,
-                  FBUI_WORD_W, FBUI_WORD_H, ABL_COL_CYAN, FBUI_WORD_1BPP);
-    abl_draw_ascii(f, 24u + FBUI_LOGO_W + 18u + FBUI_WORD_W + 12u,
-                   mark_y + (FBUI_LOGO_H - FBUI_WORD_H) / 2u + FBUI_WORD_H - 34u,
-                   2u, ABL_COL_CYAN, "v1.9");
+
+    /* Row B: amber tagline + light maintainer credit */
+    uint32_t by = top + 108u;
+    abl_draw_ascii(f, 24u, by, 2u, ABL_COL_AMBER_TX, ABL_TAGLINE);
+    if (f->w >= 960u) {
+        abl_draw_ascii(f, 24u + abl_strlen(ABL_TAGLINE) * 16u + 16u, by, 2u,
+                       ABL_COL_LIGHT, ABL_BUILT_BY);
+    }
 }
 
 static void abl_draw_confirm_dialog(const AblFb *f, uint32_t sel, uint32_t choice) {
