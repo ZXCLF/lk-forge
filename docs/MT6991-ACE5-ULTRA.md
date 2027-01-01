@@ -249,7 +249,8 @@ MT6991 真机踩过的坑（当前均已修复/保留）：
 - Classic ABL 与 Deep Space Aurora 共用 `slot_c` 源码；`pro` 构建带 `SLOT_FORCE_CLASSIC=1`，体积显著更小。
 - `SLOT_UI_VSCALE=1` 按 1272x2800 缩放；`SLOT_BANNER_TOP_PAD`（profile `banner_top_pad=0x60`）把锁徽标/模式 pill 下移避开中置挖孔；`SLOT_AB_UI=1` 启用 `misc@0x800` 的 BCAB 动态 `tries/7` 与 A/B 切换；`SLOT_RAMBOOT=1` 只对 MT6991 profile 启用。
 - P4 的 A/B “重置重试次数 / 切换活动槽位”通过工具页确认框执行，写入 `misc@0x800` 并重算 CRC；主界面/工具页/崩溃页显示真实值。
-- 构建产物（PR 分支当前）：ambient SLTX `62,384 B`，pro SLTX `26,672 B`，AMBA v2 `563,876 B`；ambient 距 64 KiB 上限仍有余量。
+- **首次绘制兜底**：MT6991 的部分启动路径不会执行到 `EVT_FASTBOOT_LOGO`；Aurora 原本依靠 tick 的资产懒加载路径完成首次绘制，而 `SLOT_FORCE_CLASSIC` 的 `pro` 构建没有该兜底，导致启动后 `ui->drawn & 0xF == 0`、整屏为空，按音量键只重绘模式横幅。现已统一在 `amb_on_fastboot_tick()` 中检测 `drawn` 模式位为 0 时调用一次 `amb_on_fastboot_logo()` 完成整屏首次绘制；`EVT_FASTBOOT_LOGO` 正常执行时不会重复绘制。
+- 构建产物（当前）：ambient SLTX `62,412 B`，pro SLTX `26,692 B`，AMBA v2 `563,876 B`；ambient 距 64 KiB 上限仍有余量。
 - 上游 2.5.2 的 `slot_c` 编译缓存必须把 `extra_defines` 纳入 key（本分支已修），否则 `pro` 会复用 `ambient` 的缓存产物。
 
 ### 6.4 `fastboot fetch` / expdb / 远程诊断
@@ -308,6 +309,8 @@ PR 原厂 stock 基线镜像的整机回归尚未完成；上表 P5/UI 证据来
 - 不要把“工具不写 lk_b”当作唯一防线：刷机前确认 profile、POLICY 与目标分区。
 - UEFI/EFI1 在缺固件与地址布局解决前不得直接切换；`.efi` 会 fail-closed。
 - `slot_c` 的 C 槽 RAM 引导依赖镜区传入的 `L1ApiExtV2`；只更新 SLTX 而保留旧镜区时会退化为 `memalign` 最简路径（MT6991 上不能完成完整 RAM boot）。
+- **A/B 重试复位语义**：写入的是 `slot_metadata.tries_remaining`（3 bit，上限 7），即恢复启动尝试预算到 `7`，不是写成 1；设备成功态日志出现 `ab_retry: 1` 是当前值，不是复位目标。
+- **整刷与热更新不是同一状态**：`slot_ctl install-fbui` 只写 SLTX（ambient 另写 AMBA），不改 mirror、POLICY，也不会清除旧 SLTX 尾部；设备上的 POLICY 也可能被 UI 改到 `0x3FF`（`AUTO_BOOT`/`DEBUG_LOG`）等。做异常对照时必须固定 mirror / POLICY / AMBA，并记录回读状态，不能拿旧完整镜像的结果直接推断热更新路径。
 
 ## 10. 复现/移植 Checklist
 

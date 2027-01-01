@@ -511,6 +511,12 @@ def _run_variant(
     mu.mem_write(UI_STATE, bytes(ui))
 
     assert call(1, 0) == 1 and state["infos"] == ["SLTX-C:EARLY_INIT"], state["infos"]
+    # Boot-logo event skipped (as on MT6991 fastboot path): the first tick must
+    # still paint the full Classic screen instead of leaving drawn==0.
+    mu.mem_write(UI_STATE + 0x1C, struct.pack("<I", 0))
+    assert call(3, 0) == 1 and state["infos"] == ["SLTX-C:LOGO_OK"], state["infos"]
+    first_draw = struct.unpack_from("<I", mu.mem_read(UI_STATE, 64), 0x1C)[0]
+    assert (first_draw & 0xF) == 1, hex(first_draw)
     # The debug-log path runs here (header mode); a legacy 32 KiB raw scan would fault.
     assert call(2, 0) == 1 and "SLTX-C:LOGO_OK" in state["infos"], state["infos"]
 

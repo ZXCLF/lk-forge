@@ -3365,7 +3365,16 @@ static __attribute__((noinline)) uint32_t amb_handle_classic_tick(const L1ApiTab
 
 static __attribute__((noinline)) uint32_t amb_on_fastboot_tick(const L1ApiTable *api, SlotUiExt *ext) {
     UiState *ui = (UiState *)api->ui_state;
-    if (!ui || AMB_UI_CLASSIC(ui)) {
+    if (!ui) {
+        return 0u;
+    }
+    if ((ui->drawn & ABL_DRAWN_MODE_MASK) == 0u) {
+        /* The FASTBOOT_LOGO event is not delivered on every MT6991 boot path.
+         * Aurora masks that via its lazy asset-load tick; Classic/pro has no
+         * such fallback, so perform the one-time initial paint from the tick. */
+        return amb_on_fastboot_logo(api, ext);
+    }
+    if (AMB_UI_CLASSIC(ui)) {
         return amb_handle_classic_tick(api, ui, ext);
     }
     int was_unloaded = (amb_ext_valid(ext) && ext->asset_state == 0u) ? 1 : 0;
