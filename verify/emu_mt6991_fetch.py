@@ -51,6 +51,7 @@ from core.mt6991_patches import (
     GETVAR_HANDLER_BIN,
     GETVAR_ENTRY_BIN,
     GETVAR_BODY_BIN,
+    GETVAR_BODY_RESUME_BIN,
 )
 
 try:
@@ -331,7 +332,7 @@ def run_getvar_case(
             st["okay"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
             ret(uc, 0)
             return
-        if address == ALIAS + GETVAR_BODY_BIN:
+        if address == ALIAS + GETVAR_BODY_RESUME_BIN:
             st["fallback"] = True
             st["fallback_arg"] = _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0))
             st["fallback_sp"] = uc.reg_read(UC_ARM64_REG_SP)
@@ -350,7 +351,9 @@ def run_getvar_case(
     except Exception as exc:
         raise RuntimeError(f"getvar unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
     st["regs_ok"] = all(uc.reg_read(r) == v for r, v in zip(REG_IDS, REG_GUARD))
-    st["sp_ok"] = uc.reg_read(UC_ARM64_REG_SP) == initial_sp
+    st["sp_ok"] = uc.reg_read(UC_ARM64_REG_SP) == (
+        initial_sp if st["returned"] else initial_sp - 0x60
+    )
     return st
 
 
@@ -485,9 +488,10 @@ def main() -> int:
           and body == r["data"][:1], f"body={body.hex()}")
 
     # T23 generic partition-size getvar fallback
-    ghook = next(iter(md.disasm(forged[0x200 + GETVAR_HANDLER_BIN:0x200 + GETVAR_HANDLER_BIN + 4], GETVAR_HANDLER_BIN)))
-    check("getvar hook site", ghook.mnemonic == "b" and int(ghook.op_str.lstrip("#"), 16) == GETVAR_ENTRY_BIN,
-          f"{ghook.mnemonic} {ghook.op_str}")
+    ghook = list(md.disasm(forged[0x200 + GETVAR_HANDLER_BIN:0x200 + GETVAR_HANDLER_BIN + 8], GETVAR_HANDLER_BIN))
+    check("getvar hook site", len(ghook) == 2 and ghook[0].mnemonic == "bti" and ghook[0].op_str == "c"
+          and ghook[1].mnemonic == "b" and int(ghook[1].op_str.lstrip("#"), 16) == GETVAR_ENTRY_BIN,
+          f"{[(i.mnemonic, i.op_str) for i in ghook]}")
 
     g = run_getvar_case(forged, "partition-size:expdb")
     check("getvar expdb size", g["returned"] and g["regs_ok"] and g["sp_ok"] and not g["fallback"]

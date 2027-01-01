@@ -32,8 +32,8 @@
 
 - 极光主题设备名解析：已修改 `amb_resolve_device_model()` 忽略 MTK 平台式 `product`（如 `k6991v1_64`），回退显示 profile 的 `OnePlus Ace 5 Ultra (PLC110)`；离线仿真 `emu_fbui_ambient.py` PASS，**尚未刷机确认显示效果**。
 - 独立 ticker 线程：在 `usb_init` 的 `0xE748` 调用点一次性创建 LK 线程（`thread_create`/`thread_resume`，50 ms `event_wait` 私有事件循环），线程入口 `0x1900`（首条为 `BTI C`，间接分支要求）直接调用共享 tick dispatcher；事件结构、started 与 pause 标志放在尾部数据零区 `0x1B5D74..0x1B5DC0`（可写、NX），不再依赖 USB recv 路径（旧 `0xE534`/`0xE4D4` 钩子已还原为原厂指令）。`EVT_FASTBOOT_BOOT` 入口会置 pause 标志暂停 ticker，避免与启动链路并发；boot 分发被拒绝时清 pause 恢复 ticker。`fastboot boot` 分发器移到 `.text` `0x1A00`：成功路径强制状态=1，直接用 raw USB send 发送 `OKAY`（不再依赖原厂 `cmd_continue` 的 `okay()`），等待 100 ms 后调用原厂 `state=4` 与 `notify_boot_linux` 入口。`cmd_continue` 的 `0xBAD4` 仍保留 100 ms 延时钩子（兼容其他 continue 路径）。仅离线仿真通过，尚未上机复验。
-- 通用 `partition-size:<任意分区>` getvar：在 getvar 命令处理器入口 `0xB7AC` 挂钩，新入口在 `.text` `0x1B30`；匹配 `partition-size:<name>` 时用 `bio_open`/`bio_close` 读取 `bdev+0x20` 大小并以 `%llx` 回 `OKAY<hex>`，未匹配或打开失败时恢复现场跳回原厂 body `0xB7B0`（原行为不变）。使 `fastboot fetch expdb` 可通过主机侧的 `partition-size` 查询（expdb 大小 `0x8000000`）；仅离线仿真通过，尚未上机复验。
-- 最新 `lk_a_menu_ambient.img`（`d87f0376…`）尚未上机复验；刷入前请以真机结果为准。
+- 通用 `partition-size:<任意分区>` getvar：在 getvar 命令处理器入口 `0xB7AC` 保留 `BTI C` 落点（间接调用要求），`0xB7B0` 改为跳转新入口 `.text` `0x1B30`；匹配 `partition-size:<name>` 时用 `bio_open`/`bio_close` 读取 `bdev+0x20` 大小并以 `%llx` 回 `OKAY<hex>`，未匹配或打开失败时恢复现场、补回被替换的原厂 `sub sp,sp,#0x60` 后跳回 `0xB7B4`（原行为不变）。使 `fastboot fetch expdb` 可通过主机侧的 `partition-size` 查询（expdb 大小 `0x8000000`）；仅离线仿真通过，尚未上机复验。
+- 最新 `lk_a_menu_ambient.img`（`9e482fc2…`）尚未上机复验；刷入前请以真机结果为准。
 - `verify/emu_mt6991_loader.py`、`verify/emu_mt6991_fetch.py` 均 PASS；`verify/run_all.py` 12/12 PASS（1 SKIP EMU_V24）；`build-verify` PASS，P3 24 条补丁回读一致。
 
 ### 2.3 尚未完成或尚未完成验证
@@ -47,7 +47,7 @@
 - **`oem stg1` 未移植**：MT6991 LK 无 `oem stg1`，槽区/菜单只能通过 `fastboot flash lk_a` 整镜像更新，无法热替换 SLTX。
 - **expdb 完整取证未适配**：`scripts/diag_expdb.py` 仍依赖 Z8 私有 fetch 工具 + `0x7E00000/2MiB` 布局，不适用于 MT6991 的 128 MiB（`0x8000000`）expdb；`fastboot fetch expdb` 的设备端 getvar 支持已补齐（待上机验证），整段 expdb 仍需靠 `fetch` 拉取后重写解析布局（当前日志概览仍走 `fastboot oem dump_pllk_log` 或 MTKFlasher 深刷）。
 - **文档/claims 收尾未做**：`plc110-16.0.8.300.claims.json` 的 `coordinate` 仍是模板值 `0xFFFF000080000000`（应为 `0xFFFF000090700000`）、`firmware` 为 `cos15-v1`；README 的“一键 expdb 抓取”对 MT6991 尚不成立；是否将两份 MT6991 仿真接入 `run_all.py` 待决定。
-- **cave 空间**：文本尾 cave `0xD9458..0xDA000` 仍为满；tick dispatcher、ticker 线程、`fastboot boot` 分发器与 getvar 入口使用 `.text` 零填充区 `0x1788..~0x1C05`（`exec_verified=true`，RX）；私有 event 结构、started 与 pause 标志使用尾部数据零区 `0x1B5D74..0x1B5DC0`（可写、NX）。payload 尾部数据零区 `0x1B5D74` 已实测 NX（`0xFFFF0000908B5D74` Permission fault），不能放代码。
+- **cave 空间**：文本尾 cave `0xD9458..0xDA000` 仍为满；tick dispatcher、ticker 线程、`fastboot boot` 分发器与 getvar 入口使用 `.text` 零填充区 `0x1788..~0x1C09`（`exec_verified=true`，RX）；私有 event 结构、started 与 pause 标志使用尾部数据零区 `0x1B5D74..0x1B5DC0`（可写、NX）。payload 尾部数据零区 `0x1B5D74` 已实测 NX（`0xFFFF0000908B5D74` Permission fault），不能放代码。
 - **Git/交付**：分支 `feat/mt6991-ace5-ultra` 已推送至 `fork`（至 `09563c0`）；通用 getvar 提交尚未 push；未开 PR / 合并 `main`。
 
 ## 3. 移植难点与关键修复
@@ -88,7 +88,7 @@
   - 通过现有注册 trampoline 同时注册 `boot` 与 `fetch:`；**注册名必须带冒号**（`fetch:`），dispatch 传给 handler 的才是 `partition:0x…:0x…`。首次真机失败 `fetch:bad` 的原因就是注册成不带冒号的 `fetch`，参数以 `:` 开头。
   - handler 使用仓库已有的严格 `^0x[0-9a-fA-F]{1,16}$` 解析器；按 `DATA%08x` + `≤0x8000` 分块发送；使用 fastboot 已分配的 download buffer 作暂存（不再 `memalign`）；越界/坏参数/读失败均失败闭合；发送中途读失败会先用零补齐广告长度再 FAIL，避免主机 USB 卡死。
   - 在 fastboot 初始化发布 `max-download-size` 处挂钩，额外发布 `max-fetch-size = 8000`（值对十进制/十六进制解析都安全且不超过分块上限）。
-  - `fetch expdb` 需要主机先查询 `getvar:partition-size:expdb`，而原厂动态 getvar 只为固定分区生成该变量；现已在 getvar 入口 `0xB7AC` 上加通用回退，任何 `partition-size:<name>` 都走 `bio_open` 取大小，未匹配/打开失败回原厂 body `0xB7B0`（原动态列表保持不变）。
+  - `fetch expdb` 需要主机先查询 `getvar:partition-size:expdb`，而原厂动态 getvar 只为固定分区生成该变量；现已在 getvar 入口 `0xB7AC` 上加通用回退（`BTI C` + `0xB7B0` 跳转），任何 `partition-size:<name>` 都走 `bio_open` 取大小，未匹配/打开失败回原厂 body `0xB7B4`（原动态列表保持不变）。
 - 上游的实时日志路径是 `scripts/forge_remote.py pllk-log` → `fastboot oem dump_pllk_log`；它会从 ram_console 描述符取当前 PL/LK 日志，按 20 字节 INFO 发回，只适合文本摘要，不是完整 expdb 分区。
 
 ### 3.6 主题设备名
@@ -123,10 +123,10 @@
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `ad3408eac39f60b37341ef33d09963e37180d2e61c9a5df22b63c8916d56011f` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `d87f03769083ea84a90f65fa939690e1726b3084b19759a49a11c3228974ecac` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `3d85fe2fc12e8053bfec3693a5db6fc95e42f908859d4727241c28df12e60b28` |
-| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `fffe1b6c59c41df578f55f5472033e847f4deda1eaec06c9722e5816015258fb` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk-forged.img` | 10,727,424 B | `4aef858217cab92796e672e88e121c977c1c0e5dc225a1d933550c05d0a650fd` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_ambient.img` | 16,777,216 B | `9e482fc2e8765737748789eae981e0e1ae2f2245c4e561ae05ff58a5e3932739` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_menu_pro.img` | 16,777,216 B | `4a511ffb35ea4e4296233aaf7c6f0e97ff353e00457d85d67bd6f34ab0ca2523` |
+| `out/oneplus/ace-5-ultra/plc110-16.0.8.300/lk_a_clean.img` | 16,777,216 B | `f8cda9c3c1a2af4f1ce4ed6fc4177f65c4d7dfa1db96feb1fb2a5c176d0f44cd` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_ambient.sltx` | 49,112 B | `784fcbc21ea0bc413246c4465503062b483bd5f6b299c88c6e028f47bdf6f3ca` |
 | `out/oneplus/ace-5-ultra/plc110-16.0.8.300/fbui_pro.sltx` | 36,168 B | `ac62f875723a852eff470f26f22e50dfe916e203e02f083e55a59a0220907371` |
 
@@ -168,7 +168,7 @@ fastboot boot /path/to/boot_a.bin
 
 ## 7. 后续待办（按优先级）
 
-1. 刷最新 `lk_a_menu_ambient.img`（`d87f0376…`）上机：验证 `fastboot fetch boot_a` 与 `fastboot fetch expdb`（expdb 大小应为 `8000000` 十六进制），以及既有 boot/重连路径无回归。
+1. 刷最新 `lk_a_menu_ambient.img`（`9e482fc2…`）上机：验证 `fastboot fetch boot_a` 与 `fastboot fetch expdb`（expdb 大小应为 `8000000` 十六进制），以及既有 boot/重连路径无回归。
 2. 移植写保护 Block 3A（`write_guard=true`、`CAP_WRITE_GUARD`、MT6991 flash/erase hook + 仿真负控制）。
 3. 适配 `scripts/diag_expdb.py` 的 MT6991 布局（expdb 128 MiB，ring `0x7C00000..0x7FFF000`、header `0x7FFF000`），去掉对 Z8 私有 fetch 工具的依赖。
 4. 视需要移植 `oem stg1` 实现槽区热更新（当前只能整刷 `lk_a`）。

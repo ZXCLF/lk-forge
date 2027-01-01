@@ -86,7 +86,8 @@ NOTIFY_BOOT_LINUX_ENTRY_BIN = 0x12DC0   # stock cmd_continue tail target after s
 POST_OKAY_DELAY_BIN = 0x1B00
 POST_OKAY_DELAY_MS = 100
 GETVAR_HANDLER_BIN = 0xB7AC      # stock getvar command handler (starts with paciasp)
-GETVAR_BODY_BIN = 0xB7B0         # stock getvar body after paciasp (fallback target)
+GETVAR_BODY_BIN = 0xB7B0         # stock getvar `sub sp,sp,#0x60` (hooked to BTI C + branch)
+GETVAR_BODY_RESUME_BIN = 0xB7B4  # stock getvar body after the relocated prologue
 GETVAR_ENTRY_BIN = 0x1B30        # callback entry: generic partition-size:<name> fallback
 MEMCMP_BIN = 0x87594
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
@@ -1070,7 +1071,8 @@ gv_fallback:
     ldp x21, x22, [sp, #0x20]
     ldp x19, x20, [sp, #0x10]
     ldp x29, x30, [sp], #0xC0
-    b #{alias + GETVAR_BODY_BIN}
+    sub sp, sp, #0x60                    // replay the relocated stock prologue
+    b #{alias + GETVAR_BODY_RESUME_BIN}
     .balign 4
 s_part_size_prefix: .asciz "partition-size:"
 s_hex_fmt: .asciz "%llx"
@@ -1185,8 +1187,8 @@ def emit_mt6991_minimal_patches(
     ccci_skip_expect = _enc_bl(CCCI_EARLY_INIT_CALL_BIN, CCCI_INIT_FUNC_BIN)
     fetch_publish_expect = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FASTBOOT_PUBLISH_BIN)
     fetch_publish_write = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FETCH_PUBLISH_ENTRY_BIN)
-    getvar_expect = struct.pack("<I", 0xD503233F)  # paciasp
-    getvar_write = _enc_b(GETVAR_HANDLER_BIN, GETVAR_ENTRY_BIN)
+    getvar_expect = bytes.fromhex("3f2303d5ff8301d1")  # paciasp; sub sp,sp,#0x60
+    getvar_write = bytes.fromhex("5f2403d5") + _enc_b(GETVAR_BODY_BIN, GETVAR_ENTRY_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -1233,8 +1235,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock bl usb_init phy at 0xE748 does not match expect_bytes")
         if stock[0x200 + 0xBAD4 : 0x200 + 0xBAD8] != post_okay_expect:
             raise ValueError("stock bl continue_state at 0xBAD4 does not match expect_bytes")
-        if stock[0x200 + GETVAR_HANDLER_BIN : 0x200 + GETVAR_HANDLER_BIN + 4] != getvar_expect:
-            raise ValueError("stock getvar handler at 0xB7AC does not start with paciasp")
+        if stock[0x200 + GETVAR_HANDLER_BIN : 0x200 + GETVAR_HANDLER_BIN + 8] != getvar_expect:
+            raise ValueError("stock getvar handler prologue at 0xB7AC does not match paciasp/sub")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1420,7 +1422,7 @@ def emit_mt6991_minimal_patches(
             "file": hex(GETVAR_HANDLER_BIN + 0x200),
             "expect_bytes": getvar_expect.hex(),
             "write_bytes": getvar_write.hex(),
-            "note": "paciasp -> b generic partition-size getvar fallback (stock body preserved)",
+            "note": "BTI C landing pad + b generic partition-size getvar fallback (stock body preserved)",
         },
         cave_patch(
             "mt6991_getvar_partition_size_entry",
@@ -1446,6 +1448,7 @@ __all__ = [
     "POST_OKAY_DELAY_BIN",
     "GETVAR_HANDLER_BIN",
     "GETVAR_ENTRY_BIN",
+    "GETVAR_BODY_RESUME_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
