@@ -76,7 +76,7 @@ API_MAGIC_A32 = 0x31414B4C
 # Disable with LK_FORGE_SLOT_C_CACHE=0.
 # ---------------------------------------------------------------------------
 CACHE_DIR = REPO / "out" / "cache" / "slot_c"
-_CACHE_FLAGS_VERSION = "v1"  # bump when target_flags / link flags change
+_CACHE_FLAGS_VERSION = "v2"  # bump when target_flags / link flags / key contents change
 
 
 def _cache_enabled() -> bool:
@@ -92,9 +92,14 @@ def _tool_version(tool: str) -> str:
 
 
 def _cache_key(arch: str, src: Path, work_part: str, policy_off: int,
-               expdb_ring_off: int, clang: str, lld: str, objcopy: str) -> str:
+               expdb_ring_off: int, clang: str, lld: str, objcopy: str,
+               extra_defines: list[str] | None = None) -> str:
     h = hashlib.sha256()
     h.update(f"{arch}|{_CACHE_FLAGS_VERSION}|{work_part}|{policy_off:#x}|{expdb_ring_off:#x}".encode())
+    # Style/profile defines select different bodies (e.g. SLOT_FORCE_CLASSIC).
+    for define in sorted(extra_defines or []):
+        h.update(define.encode())
+        h.update(b"\x00")
     h.update(src.read_bytes())
     for p in sorted((ROOT / "include").glob("*.h")):
         h.update(p.name.encode())
@@ -160,7 +165,8 @@ def compile_arch(
     # compile cache (transparent; key covers source, headers, params, tools)
     ckey: str | None = None
     if _cache_enabled():
-        ckey = _cache_key(arch, src, work_part, policy_off, expdb_ring_off, clang, lld, objcopy)
+        ckey = _cache_key(arch, src, work_part, policy_off, expdb_ring_off,
+                          clang, lld, objcopy, extra_defines)
         hit = _cache_load(ckey)
         if hit is not None:
             code, sltx = hit
