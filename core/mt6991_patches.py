@@ -85,6 +85,10 @@ FASTBOOT_CONTINUE_STATE_BIN = 0xA714   # bl after okay() in stock cmd_continue
 NOTIFY_BOOT_LINUX_ENTRY_BIN = 0x12DC0   # stock cmd_continue tail target after state=4
 POST_OKAY_DELAY_BIN = 0x1B00
 POST_OKAY_DELAY_MS = 100
+GETVAR_HANDLER_BIN = 0xB7AC      # stock getvar command handler (starts with paciasp)
+GETVAR_BODY_BIN = 0xB7B0         # stock getvar body after paciasp (fallback target)
+GETVAR_ENTRY_BIN = 0x1B30        # callback entry: generic partition-size:<name> fallback
+MEMCMP_BIN = 0x87594
 LOGO_CALL_BIN = 0x6413C          # bl mt_disp_show_fastboot_logo(0x54)
 LOGO_ORIG_BIN = 0x9F690
 DPUT_HOOK_BIN = 0x86354          # bl 0xD6E08 inside printf putc wrapper 0x86338
@@ -989,6 +993,94 @@ s_max_fetch_value: .asciz "8000"
     return bytes(enc)
 
 
+def _enc_b(src_bin: int, dst_bin: int) -> bytes:
+    """Encode an unconditional AArch64 B from src_bin to dst_bin."""
+    delta = dst_bin - src_bin
+    if delta % 4 != 0 or not (-(1 << 27) <= delta < (1 << 27)):
+        raise ValueError(f"B out of range: 0x{src_bin:X} -> 0x{dst_bin:X}")
+    return struct.pack("<I", 0x14000000 | ((delta >> 2) & 0x03FFFFFF))
+
+
+def build_mt6991_getvar_entry(
+    prof: Mapping[str, Any],
+    *,
+    alias: int = ALIAS,
+    entry_bin: int = GETVAR_ENTRY_BIN,
+) -> bytes:
+    """Assemble the getvar fallback for `partition-size:<name>`.
+
+    The stock LK getvar is a pure varlist lookup and only publishes
+    partition-size for a fixed partition list (expdb is not in it). This entry
+    handles any `partition-size:<name>` via bio_open and reports [bdev+0x20]
+    in the same lowercase hex format the stock publisher uses. Non-matching
+    arguments and open failures fall back to the stock handler body.
+    """
+    s = _sym_va_map(prof, alias)
+    bio_open = s["bio_open_label"]
+    bio_close = s["bio_close"]
+    src = f"""
+mt6991_getvar_entry:
+    .word 0xD503233F                     // paciasp (matches stock handler prologue)
+    stp x29, x30, [sp, #-0xC0]!
+    mov x29, sp
+    stp x19, x20, [sp, #0x10]
+    stp x21, x22, [sp, #0x20]
+    mov x19, x0
+    cbz x19, gv_fallback
+    mov x0, x19
+    adr x1, s_part_size_prefix
+    mov w2, #15
+    bl #{alias + MEMCMP_BIN}
+    cbnz w0, gv_fallback
+    add x20, sp, #0x70                   // name buffer (64 B)
+    add x1, x19, #15
+    mov w2, wzr
+gv_copy_name:
+    ldrb w3, [x1, x2]
+    cbz w3, gv_name_done
+    cmp w2, #63
+    b.hs gv_fallback
+    strb w3, [x20, x2]
+    add x2, x2, #1
+    b gv_copy_name
+gv_name_done:
+    cbz w2, gv_fallback
+    strb wzr, [x20, x2]
+    mov x0, x20
+    bl #{bio_open}
+    cbz x0, gv_fallback
+    mov x21, x0
+    ldr x3, [x21, #0x20]                 // bdev size
+    add x0, sp, #0x30                    // value buffer (64 B)
+    mov w1, #0x40
+    adr x2, s_hex_fmt
+    bl #{alias + SNPRINTF_BIN}
+    mov x0, x21
+    bl #{bio_close}
+    add x0, sp, #0x30
+    bl #{alias + FASTBOOT_OKAY_BIN}
+    mov w0, wzr
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0xC0
+    .word 0xD50323BF                     // autiasp
+    ret
+gv_fallback:
+    mov x0, x19                          // stock body expects the original argument
+    ldp x21, x22, [sp, #0x20]
+    ldp x19, x20, [sp, #0x10]
+    ldp x29, x30, [sp], #0xC0
+    b #{alias + GETVAR_BODY_BIN}
+    .balign 4
+s_part_size_prefix: .asciz "partition-size:"
+s_hex_fmt: .asciz "%llx"
+"""
+    enc, _cnt = _KS.asm(src, alias + entry_bin)
+    if enc is None:
+        raise RuntimeError("failed to assemble mt6991 getvar fallback")
+    return bytes(enc)
+
+
 def emit_mt6991_minimal_patches(
     prof: Mapping[str, Any],
     layout: SlotLayout,
@@ -1035,6 +1127,7 @@ def emit_mt6991_minimal_patches(
     fbboot_reg = build_mt6991_fbboot_reg(prof)
     fetch = build_mt6991_fetch_entry(prof)
     fetch_publish = build_mt6991_fetch_publish_entry(prof)
+    getvar = build_mt6991_getvar_entry(prof)
 
     # Layout sanity: entries are packed in address order inside the 0xD9458..0xDA000 cave.
     assert CAVE_BIN + len(loader) <= GATE_ENTRY_BIN, (hex(CAVE_BIN + len(loader)), hex(GATE_ENTRY_BIN))
@@ -1055,8 +1148,11 @@ def emit_mt6991_minimal_patches(
     assert FBBOOT_DISP_BIN + len(fbboot_disp) <= POST_OKAY_DELAY_BIN, (
         hex(FBBOOT_DISP_BIN + len(fbboot_disp)), hex(POST_OKAY_DELAY_BIN)
     )
-    assert POST_OKAY_DELAY_BIN + len(post_okay) <= 0x2000, (
-        hex(POST_OKAY_DELAY_BIN + len(post_okay)), hex(0x2000)
+    assert POST_OKAY_DELAY_BIN + len(post_okay) <= GETVAR_ENTRY_BIN, (
+        hex(POST_OKAY_DELAY_BIN + len(post_okay)), hex(GETVAR_ENTRY_BIN)
+    )
+    assert GETVAR_ENTRY_BIN + len(getvar) <= 0x2000, (
+        hex(GETVAR_ENTRY_BIN + len(getvar)), hex(0x2000)
     )
     assert GATE_ENTRY_BIN + len(gate) <= FBBOOT_REG_BIN, (
         hex(GATE_ENTRY_BIN + len(gate)), hex(FBBOOT_REG_BIN)
@@ -1089,6 +1185,8 @@ def emit_mt6991_minimal_patches(
     ccci_skip_expect = _enc_bl(CCCI_EARLY_INIT_CALL_BIN, CCCI_INIT_FUNC_BIN)
     fetch_publish_expect = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FASTBOOT_PUBLISH_BIN)
     fetch_publish_write = _enc_bl(FETCH_PUBLISH_HOOK_BIN, FETCH_PUBLISH_ENTRY_BIN)
+    getvar_expect = struct.pack("<I", 0xD503233F)  # paciasp
+    getvar_write = _enc_b(GETVAR_HANDLER_BIN, GETVAR_ENTRY_BIN)
 
     if stock is not None:
         for name, off, blob in (
@@ -1110,6 +1208,7 @@ def emit_mt6991_minimal_patches(
             ("fbboot_reg", FBBOOT_REG_BIN, fbboot_reg),
             ("fetch_entry", FETCH_ENTRY_BIN, fetch),
             ("fetch_publish_entry", FETCH_PUBLISH_ENTRY_BIN, fetch_publish),
+            ("getvar_entry", GETVAR_ENTRY_BIN, getvar),
         ):
             seg = stock[0x200 + off : 0x200 + off + len(blob)]
             if seg != bytes(len(blob)):
@@ -1134,6 +1233,8 @@ def emit_mt6991_minimal_patches(
             raise ValueError("stock bl usb_init phy at 0xE748 does not match expect_bytes")
         if stock[0x200 + 0xBAD4 : 0x200 + 0xBAD8] != post_okay_expect:
             raise ValueError("stock bl continue_state at 0xBAD4 does not match expect_bytes")
+        if stock[0x200 + GETVAR_HANDLER_BIN : 0x200 + GETVAR_HANDLER_BIN + 4] != getvar_expect:
+            raise ValueError("stock getvar handler at 0xB7AC does not start with paciasp")
 
     def cave_patch(name: str, off: int, blob: bytes, note: str) -> dict[str, str]:
         return {
@@ -1312,6 +1413,21 @@ def emit_mt6991_minimal_patches(
             "write_bytes": "00008052",
             "note": "fastboot app early bl ccci_init(NULL,0x63) -> mov w0,#0 (avoid duplicate modem 512MiB alloc)",
         },
+        {
+            "name": "mt6991_getvar_partition_size_hook",
+            "container": "lk",
+            "body_off": hex(GETVAR_HANDLER_BIN),
+            "file": hex(GETVAR_HANDLER_BIN + 0x200),
+            "expect_bytes": getvar_expect.hex(),
+            "write_bytes": getvar_write.hex(),
+            "note": "paciasp -> b generic partition-size getvar fallback (stock body preserved)",
+        },
+        cave_patch(
+            "mt6991_getvar_partition_size_entry",
+            GETVAR_ENTRY_BIN,
+            getvar,
+            f"{len(getvar)} B generic partition-size:<name> getvar via bio_open/bio_close",
+        ),
     ]
 
 
@@ -1328,6 +1444,8 @@ __all__ = [
     "TICKER_STARTED_BIN",
     "TICKER_PAUSE_BIN",
     "POST_OKAY_DELAY_BIN",
+    "GETVAR_HANDLER_BIN",
+    "GETVAR_ENTRY_BIN",
     "TICK_INTERVAL_MS",
     "LOGO_ENTRY_BIN",
     "VINIT_CALL_BIN",
@@ -1348,6 +1466,7 @@ __all__ = [
     "build_mt6991_fbboot_reg",
     "build_mt6991_fetch_entry",
     "build_mt6991_fetch_publish_entry",
+    "build_mt6991_getvar_entry",
     "GATE_HOOK_BIN",
     "GATE_ENTRY_BIN",
     "TICKET_HOOK_BIN",

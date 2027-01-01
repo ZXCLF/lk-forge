@@ -48,6 +48,9 @@ from core.mt6991_patches import (
     FETCH_PUBLISH_ENTRY_BIN,
     FETCH_PUBLISH_HOOK_BIN,
     FASTBOOT_PUBLISH_BIN,
+    GETVAR_HANDLER_BIN,
+    GETVAR_ENTRY_BIN,
+    GETVAR_BODY_BIN,
 )
 
 try:
@@ -274,6 +277,83 @@ def run_publish_case(forged: bytes):
     return st
 
 
+def run_getvar_case(
+    forged: bytes,
+    arg: str,
+    *,
+    part_size: int = 0x8000000,
+    open_ok: bool = True,
+    open_name: str = "expdb",
+):
+    """Emulate the hooked getvar handler with stubbed fastboot/bio functions."""
+    uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    uc.mem_map(ALIAS, MAP_SIZE)
+    uc.mem_write(ALIAS, forged[0x200:0x200 + MAP_SIZE])
+    uc.mem_map(STACK_VA, STACK_SIZE)
+    uc.mem_map(SENTINEL, 0x1000)
+    uc.mem_write(SENTINEL, bytes.fromhex("c0035fd6"))
+    uc.mem_map(ARG_VA, 0x1000)
+    uc.mem_write(ARG_VA, arg.encode("ascii") + b"\x00")
+    uc.mem_map(BDEV_VA, 0x1000)
+    uc.mem_write(BDEV_VA + BDEV_SIZE_OFF, int(part_size).to_bytes(8, "little"))
+    st = {
+        "opens": [], "closes": 0, "okay": [], "returned": False,
+        "fallback": False, "fallback_arg": None, "fallback_sp": None,
+    }
+
+    def ret(uc, value: int):
+        uc.reg_write(UC_ARM64_REG_X0, value & 0xFFFFFFFFFFFFFFFF)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+
+    def hook(uc, address, size, _ud):
+        if address == SENTINEL:
+            st["returned"] = True
+            uc.emu_stop()
+            return
+        if address == ALIAS + STUB_BIO_OPEN:
+            name = _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0))
+            st["opens"].append(name)
+            ret(uc, BDEV_VA if (open_ok and name == open_name) else 0)
+            return
+        if address == ALIAS + STUB_BIO_CLOSE:
+            st["closes"] += 1
+            ret(uc, 0)
+            return
+        if address == ALIAS + SNPRINTF_BIN:
+            buf = uc.reg_read(UC_ARM64_REG_X0)
+            fmt = _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X2))
+            val = uc.reg_read(UC_ARM64_REG_X3)
+            out = f"{val:x}" if fmt == "%llx" else fmt
+            uc.mem_write(buf, out.encode("ascii") + b"\x00")
+            ret(uc, len(out))
+            return
+        if address == ALIAS + FASTBOOT_OKAY_BIN:
+            st["okay"].append(_read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0)))
+            ret(uc, 0)
+            return
+        if address == ALIAS + GETVAR_BODY_BIN:
+            st["fallback"] = True
+            st["fallback_arg"] = _read_cstr(uc, uc.reg_read(UC_ARM64_REG_X0))
+            st["fallback_sp"] = uc.reg_read(UC_ARM64_REG_SP)
+            uc.emu_stop()
+            return
+
+    uc.hook_add(UC_HOOK_CODE, hook)
+    initial_sp = STACK_VA + STACK_SIZE - 0x1000
+    uc.reg_write(UC_ARM64_REG_SP, initial_sp)
+    uc.reg_write(UC_ARM64_REG_X30, SENTINEL)
+    uc.reg_write(UC_ARM64_REG_X0, ARG_VA)
+    for reg, val in zip(REG_IDS, REG_GUARD):
+        uc.reg_write(reg, val)
+    try:
+        uc.emu_start(ALIAS + GETVAR_HANDLER_BIN, 0, timeout=0, count=300000)
+    except Exception as exc:
+        raise RuntimeError(f"getvar unicorn error at PC=0x{uc.reg_read(UC_ARM64_REG_PC):X}: {exc}")
+    st["regs_ok"] = all(uc.reg_read(r) == v for r, v in zip(REG_IDS, REG_GUARD))
+    st["sp_ok"] = uc.reg_read(UC_ARM64_REG_SP) == initial_sp
+    return st
+
+
 def main() -> int:
     base_path = find_base()
     if base_path is None:
@@ -403,6 +483,38 @@ def main() -> int:
     body = b"".join(r["sends"][1:])
     check("one-byte fetch", r["returned"] and r["fail"] == [] and r["sends"][0] == b"DATA00000001"
           and body == r["data"][:1], f"body={body.hex()}")
+
+    # T23 generic partition-size getvar fallback
+    ghook = next(iter(md.disasm(forged[0x200 + GETVAR_HANDLER_BIN:0x200 + GETVAR_HANDLER_BIN + 4], GETVAR_HANDLER_BIN)))
+    check("getvar hook site", ghook.mnemonic == "b" and int(ghook.op_str.lstrip("#"), 16) == GETVAR_ENTRY_BIN,
+          f"{ghook.mnemonic} {ghook.op_str}")
+
+    g = run_getvar_case(forged, "partition-size:expdb")
+    check("getvar expdb size", g["returned"] and g["regs_ok"] and g["sp_ok"] and not g["fallback"]
+          and g["opens"] == ["expdb"] and g["closes"] == 1 and g["okay"] == ["8000000"],
+          f"opens={g['opens']} closes={g['closes']} okay={g['okay']} fallback={g['fallback']}")
+
+    g = run_getvar_case(forged, "partition-size:boot_a", part_size=0x4000000, open_name="boot_a")
+    check("getvar boot_a size", g["returned"] and g["regs_ok"] and g["okay"] == ["4000000"]
+          and g["opens"] == ["boot_a"] and g["closes"] == 1,
+          f"okay={g['okay']} opens={g['opens']}")
+
+    g = run_getvar_case(forged, "partition-size:nosuch", open_ok=False)
+    check("getvar unknown falls back", g["fallback"] and g["regs_ok"] and g["sp_ok"]
+          and g["fallback_arg"] == "partition-size:nosuch" and g["opens"] == ["nosuch"]
+          and g["closes"] == 0 and g["okay"] == [],
+          f"fallback={g['fallback']} arg={g['fallback_arg']} closes={g['closes']} okay={g['okay']}")
+
+    for label, arg in (("all", "all"), ("partition-type", "partition-type:expdb"),
+                       ("empty name", "partition-size:")):
+        g = run_getvar_case(forged, arg)
+        check(f"getvar {label} falls back", g["fallback"] and g["regs_ok"] and g["sp_ok"]
+              and g["fallback_arg"] == arg and g["opens"] == [] and g["okay"] == [],
+              f"fallback={g['fallback']} arg={g['fallback_arg']} opens={g['opens']}")
+
+    g = run_getvar_case(forged, "partition-size:" + "x" * 64)
+    check("getvar long name falls back", g["fallback"] and g["regs_ok"] and g["opens"] == [],
+          f"fallback={g['fallback']} opens={g['opens']}")
 
     print("MT6991 FETCH EMU:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
