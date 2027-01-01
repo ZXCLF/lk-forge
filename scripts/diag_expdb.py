@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""scripts/diag_expdb.py -- One-click expdb Panic & Reboot-Reason inspector (works on both slot a & b).
+"""scripts/diag_expdb.py -- One-click expdb Panic & Reboot-Reason inspector (slot a & b).
 
-Pulls the 2 MiB PL/LK log tail from `expdb@0x7E00000` (~0.08s @ 28 MB/s) via the existing
-fastboot fetch channel (zero extra LK mirror hooks, works even after rollback to the declared fallback slot),
-and summarizes:
-  - MTK 2 MiB ring-buffer write head (`log_emmc_header` @ tail 4 KiB) & wraparound order
+Pulls the PL/LK log ring over the fastboot fetch channel and summarizes:
+  - Z8: 2 MiB slice from `expdb@0x7E00000` via the private fetch tool (header at slice tail)
+  - MT6991: full 128 MiB `fastboot fetch expdb` image, parsing the ring window
+    `0x7C00000..0x7FFF000` with `log_emmc_header` at file `0x7FFF000`
+  - MTK ring-buffer write head (`log_emmc_header`) & wraparound order
   - Chronological boot segments, slot / retry / rollback events, RGU reset status & HALT records
   - Whether any Panic / Data Abort / ASSERT / AVB ERROR occurred, labeled by boot segment
     (latest boot vs. older/stale pre-wrap boot) with surrounding context lines.
@@ -18,6 +19,7 @@ Exit codes:
 Example:
   python scripts/diag_expdb.py --serial <SN>
   python scripts/diag_expdb.py --file path/to/expdb.bin
+  python scripts/diag_expdb.py --serial <SN> --layout mt6991
   python scripts/diag_expdb.py --selftest
 """
 from __future__ import annotations
@@ -40,6 +42,9 @@ from core.paths import env_with_fastboot, resolve_fastboot, work_root
 
 LOG_EMMC_SIG = 0x785690EF
 RING_HDR_SIZE = 0x1000
+MT6991_EXPDB_SIZE = 0x8000000
+MT6991_HEADER_OFF = 0x7FFF000
+MT6991_RING_SIZE = 0x3FF000
 SN_WANT_RE = re.compile(r'^SN_WANT\s*=\s*"([^"]+)"', re.M)
 
 
@@ -102,17 +107,81 @@ def pull_expdb(
         )
 
 
-def parse_ring_header(raw: bytes) -> dict | None:
-    """Detect MTK `log_emmc_header` (sig=0x785690EF) in the trailing 4 KiB of the 2 MiB expdb ring."""
+def pull_expdb_mt6991(
+    out_path: Path,
+    serial: str | None = None,
+    fastboot: str | Path | None = None,
+) -> None:
+    """Pull the full MT6991 expdb partition with stock `fastboot fetch expdb`."""
+    fb, fb_err = resolve_fastboot(fastboot)
+    if fb is None:
+        raise FileNotFoundError(fb_err)
+
+    cmd = [str(fb)]
+    if serial is not None:
+        cmd += ["-s", serial]
+    cmd += ["fetch", "expdb", str(out_path)]
+    p = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env_with_fastboot(fb),
+        timeout=180,
+    )
+    if p.returncode != 0:
+        raise RuntimeError(f"expdb pull failed (rc={p.returncode}):\n{p.stdout}\n{p.stderr}")
+    if not out_path.is_file() or out_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"expdb fetch exited 0 but wrote no data to {out_path}; "
+            f"check fastboot ({fb}) connectivity and fetch output:\n{p.stdout}\n{p.stderr}"
+        )
+
+
+def resolve_layout(raw: bytes, layout: str = "auto") -> str:
+    """Resolve 'auto' to mt6991 for a full 128 MiB image with its header at 0x7FFF000."""
+    if layout in ("z8", "mt6991"):
+        return layout
+    if len(raw) == MT6991_EXPDB_SIZE and len(raw) >= RING_HDR_SIZE:
+        sig = struct.unpack_from("<I", raw, MT6991_HEADER_OFF)[0]
+        if sig == LOG_EMMC_SIG:
+            return "mt6991"
+    return "z8"
+
+
+def parse_ring_header(raw: bytes, layout: str = "auto") -> dict | None:
+    """Detect MTK `log_emmc_header` (sig=0x785690EF) in the trailing 4 KiB.
+
+    For MT6991 the pulled image is the full 128 MiB partition; the ring window is the
+    0x3FF000 bytes immediately before the header (file 0x7C00000..0x7FFF000). A 4 MiB
+    tail slice (header at offset 0x3FF000) also works. For Z8/legacy slices the whole
+    raw dump is treated as the ring.
+    """
     if len(raw) < RING_HDR_SIZE * 2 or (len(raw) % RING_HDR_SIZE) != 0:
         return None
+    mode = resolve_layout(raw, layout)
     hdr_off = len(raw) - RING_HDR_SIZE
     sig, write_off, uart_flag, reserve_flag = struct.unpack_from("<IIII", raw, hdr_off)
-    if sig != LOG_EMMC_SIG or write_off > hdr_off:
+    if sig != LOG_EMMC_SIG:
         return None
-    has_tail_data = write_off > 0 and any(raw[write_off:hdr_off])
+    if mode == "mt6991":
+        ring_size = MT6991_RING_SIZE
+        if hdr_off < ring_size:
+            return None
+        ring_base = hdr_off - ring_size
+    else:
+        ring_size = hdr_off
+        ring_base = 0
+    if write_off > ring_size:
+        return None
+    data = raw[ring_base : ring_base + ring_size]
+    has_tail_data = write_off > 0 and any(data[write_off:])
     return {
-        "ring_size": hdr_off,
+        "layout": mode,
+        "ring_base": ring_base,
+        "ring_size": ring_size,
+        "header_offset": hdr_off,
         "write_offset": write_off,
         "wrapped": has_tail_data,
         "uart_flag": uart_flag,
@@ -146,17 +215,19 @@ def _extract_ring_window(data: bytes, off: int, half: int, wrapped: bool) -> byt
     return data[lo:] + data[:hi]
 
 
-def analyze_expdb(raw: bytes, context_lines: int = 18) -> int:
+def analyze_expdb(raw: bytes, context_lines: int = 18, layout: str = "auto") -> int:
     print(f"=== expdb analysis ({len(raw)} B) ===")
 
-    ring = parse_ring_header(raw)
+    ring = parse_ring_header(raw, layout)
     if ring is not None:
+        ring_base = ring["ring_base"]
         ring_size = ring["ring_size"]
         write_off = ring["write_offset"]
         wrapped = ring["wrapped"]
-        data = raw[:ring_size]
+        data = raw[ring_base : ring_base + ring_size]
         print(
-            f"[Ring] MTK log_emmc_header @ 0x{ring_size:06X}: "
+            f"[Ring] layout={ring['layout']} MTK log_emmc_header @ file 0x{ring['header_offset']:06X}, "
+            f"ring_base=0x{ring_base:06X} ring_size=0x{ring_size:06X}: "
             f"sig=0x{LOG_EMMC_SIG:08X} write_head=0x{write_off:06X} wrapped={wrapped}"
         )
         if wrapped:
@@ -173,7 +244,7 @@ def analyze_expdb(raw: bytes, context_lines: int = 18) -> int:
         data = raw
         print("[Ring] No MTK log_emmc_header (0x785690EF) found at tail; using physical file offset order.")
         print(
-            "  NOTE: expdb is a 2 MiB circular ring buffer. Without a ring header, "
+            "  NOTE: expdb is an MTK circular ring buffer. Without a ring header, "
             "high file offsets may contain STALE crashes from earlier boots."
         )
 
@@ -366,7 +437,45 @@ def _run_selftest() -> int:
             assert "does not match pull tool binding" in str(exc), f"T4 unexpected error: {exc}"
         print("  [PASS] T4 --serial mismatch raises explicit error instead of silently ignoring")
 
-    print("SELFTEST: PASS (4/4)")
+        # T5: MT6991 full 128 MiB image -> ring window 0x7C00000..0x7FFF000, ignore data outside ring
+        mt_raw = bytearray(MT6991_EXPDB_SIZE)
+        decoy = b"parse g_rgu_status: 0x9\npanic (caller 0xdead): decoy outside ring\n"
+        mt_raw[0x100000 : 0x100000 + len(decoy)] = decoy
+        mt_write_head = 0x20000
+        mt_newer = b"parse g_rgu_status: 0x0\n[AB] ab_suffix: _a\nHALT: action=0\n"
+        mt_ring_base = MT6991_HEADER_OFF - MT6991_RING_SIZE
+        mt_raw[mt_ring_base + 0x8000 : mt_ring_base + 0x8000 + len(mt_newer)] = mt_newer
+        mt_older = b"parse g_rgu_status: 0x2\n[AB] ab_suffix: _a\ndata fault: stale pre-wrap crash\n"
+        mt_raw[mt_ring_base + 0x180000 : mt_ring_base + 0x180000 + len(mt_older)] = mt_older
+        struct.pack_into("<IIII", mt_raw, MT6991_HEADER_OFF, LOG_EMMC_SIG, mt_write_head, 0, 2)
+        mt_file = td_path / "mt6991_full.bin"
+        mt_file.write_bytes(mt_raw)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_mt = main(["--file", str(mt_file)])
+        out_mt = buf.getvalue()
+        assert rc_mt == 1, f"T5 expected rc=1, got {rc_mt}"
+        assert "layout=mt6991" in out_mt, "T5 missing layout=mt6991"
+        assert "ring_base=0x7C00000" in out_mt, "T5 wrong ring base"
+        assert "decoy outside ring" not in out_mt, "T5 analyzed data outside the MT6991 ring window"
+        assert "boot #01 @ 0x180000 (pre-wrap)  [PANIC/ERROR]" in out_mt, "T5 wrong boot #1 order"
+        assert "boot #02 @ 0x008000 (post-wrap)  [clean]  <-- LATEST" in out_mt, "T5 wrong boot #2 order"
+        print("  [PASS] T5 MT6991 128 MiB image parses only the 0x7C00000 ring window")
+
+        # T6: MT6991 full 128 MiB clean image -> exit code 0
+        mt_clean = bytearray(MT6991_EXPDB_SIZE)
+        mt_clean_log = b"parse g_rgu_status: 0x0\n[AB] ab_suffix: _a\nfastboot: processing\n"
+        mt_clean[mt_ring_base + 0x8000 : mt_ring_base + 0x8000 + len(mt_clean_log)] = mt_clean_log
+        struct.pack_into("<IIII", mt_clean, MT6991_HEADER_OFF, LOG_EMMC_SIG, 0x10000, 0, 2)
+        mt_clean_file = td_path / "mt6991_clean.bin"
+        mt_clean_file.write_bytes(mt_clean)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_mt_clean = main(["--file", str(mt_clean_file)])
+        assert rc_mt_clean == 0, f"T6 expected rc=0, got {rc_mt_clean}"
+        print("  [PASS] T6 MT6991 clean 128 MiB image propagates exit code 0")
+
+    print("SELFTEST: PASS (6/6)")
     return 0
 
 
@@ -376,6 +485,12 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--file", help="Inspect an already-pulled local expdb 2 MiB dump")
     g.add_argument("--serial", help="Device serial (validated against pull tool SN_WANT binding)")
     g.add_argument("--selftest", action="store_true", help="Run built-in offline unit checks")
+    ap.add_argument(
+        "--layout",
+        choices=("auto", "z8", "mt6991"),
+        default="auto",
+        help="expdb layout (auto: 128 MiB full image -> mt6991, else z8/legacy slice)",
+    )
     ap.add_argument("--save", help="Optional path to keep the pulled expdb dump")
     ap.add_argument(
         "--fastboot",
@@ -398,13 +513,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             tmp = Path(a.save) if a.save else Path(tempfile.gettempdir()) / "diag_expdb_live.bin"
             tool_path = Path(a.fetch_tool) if a.fetch_tool else None
-            pull_expdb(tmp, serial=a.serial, tool=tool_path, fastboot=a.fastboot)
+            layout = a.layout
+            if layout == "auto":
+                legacy_tool = tool_path if tool_path is not None else default_pull_tool()
+                layout = "z8" if legacy_tool.is_file() else "mt6991"
+            if layout == "mt6991":
+                pull_expdb_mt6991(tmp, serial=a.serial, fastboot=a.fastboot)
+            else:
+                pull_expdb(tmp, serial=a.serial, tool=tool_path, fastboot=a.fastboot)
             raw = tmp.read_bytes()
     except (OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    return analyze_expdb(raw)
+    return analyze_expdb(raw, layout=a.layout)
 
 
 if __name__ == "__main__":
