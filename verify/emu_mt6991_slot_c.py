@@ -944,8 +944,9 @@ def _run_variant(
             assert struct.unpack_from("<I", md, 28)[0] == (zlib.crc32(md[:28]) & 0xFFFFFFFF)
             assert ext_word(0x38) == 1 and ab_cache_word(72) == 1 and ab_cache_word(76) == 7
 
-            # Aurora actions (confirm modal): same MT6991 stock ABI as Classic.
-            for sel, want_nrst in ((0, 0), (2, 2), (3, 3)):
+            # Aurora actions (confirm modal): same MT6991 stock ABI as Classic,
+            # except menu 3 now enters FastbootD (BCB + ticket + recovery reboot).
+            for sel, want_nrst in ((0, 0), (2, 2), (3, 2)):
                 ui_act = bytearray(64)
                 struct.pack_into("<I", ui_act, 0x00, 1)
                 struct.pack_into("<I", ui_act, 0x04, sel)
@@ -963,6 +964,9 @@ def _run_variant(
                 tap_power(ext_addr)   # execute action
                 assert state["nonrst"] == [want_nrst], (sel, state["nonrst"])
                 assert state["halts"] == [(1, 7)], (sel, state["halts"])
+                if sel == 3:
+                    bcb_writes = [w for w in state["writes"] if w[0] == "misc" and w[1] == 0]
+                    assert bcb_writes and bcb_writes[0][2][:13] == b"boot-fastboot", bcb_writes
 
         print(
             f"[PASS] MT6991 C slot ({style}): SlotUiExt + AMBA load -> Aurora logo "
