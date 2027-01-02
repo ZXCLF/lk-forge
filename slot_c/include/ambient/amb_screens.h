@@ -334,7 +334,7 @@ static const char *amb_main_label(uint32_t i) {
         "\xE5\x90\xAF\xE5\x8A\xA8 Android\0"
         "\xE5\x90\xAF\xE5\x8A\xA8 UEFI\0"
         "\xE8\xBF\x9B\xE5\x85\xA5 Recovery\0"
-        "\xE9\x87\x8D\xE5\x90\xAF\xE8\x87\xB3 Fastboot\0"
+        "\xE8\xBF\x9B\xE5\x85\xA5 FastbootD\0"
         "\xE5\xB7\xA5\xE5\x85\xB7\xE4\xB8\x8E\xE8\xAE\xBE\xE7\xBD\xAE";
     return amb_nth_str(s, i, 4u);
 }
@@ -880,8 +880,17 @@ static void amb_execute_action(const L1ApiTable *api, const AmbCtx *c, uint32_t 
             if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_RECOVERY);
             if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
-        case 3u: /* Reboot bootloader */
-            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_BOOTLOADER);
+        case 3u: /* Enter FastbootD: write "boot-fastboot" BCB to misc@0 + ticket + recovery reboot */
+            if (api->bio_open && api->bio_write && api->bio_close) {
+                void *mh = api->bio_open("misc");
+                if (mh) {
+                    static const char bcb[32] = "boot-fastboot";
+                    (void)api->bio_write(mh, bcb, 0, sizeof(bcb));
+                    api->bio_close(mh);
+                }
+            }
+            (void)abl_issue_boot_ticket(api);
+            if (api->set_nonrst2) api->set_nonrst2(SLOT_BOOTMODE_RECOVERY);
             if (api->mtk_halt) api->mtk_halt(SLOT_HALT_RESET_ACTION, SLOT_HALT_RESET_REASON);
             break;
 #if defined(LK_FORGE_AB_SLOTS)

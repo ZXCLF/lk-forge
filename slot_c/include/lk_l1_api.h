@@ -259,7 +259,7 @@ static inline uint32_t slot_key_power(const L1ApiTable *api) {
 #define SLOT_BOOTMODE_RECOVERY      2u
 #define SLOT_BOOTMODE_BOOTLOADER    1u
 #define SLOT_HALT_RESET_ACTION      1u
-#define SLOT_HALT_RESET_REASON      0u
+#define SLOT_HALT_RESET_REASON      7u /* HALT_REASON_SW_RESET (Z8 MT6896 requires 7, not 0) */
 #define SLOT_HALT_POWEROFF_ACTION   0u
 #define SLOT_HALT_POWEROFF_REASON   0u
 static inline uint32_t slot_key_vol_up(const L1ApiTable *api) {
